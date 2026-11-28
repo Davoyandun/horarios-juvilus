@@ -27,6 +27,18 @@ let CAL_START = 0;
 let UNAVAILABLE = new Set();
 let LOCKED = new Set();
 
+// Días especiales: horario o cantidad de personas distintos para un turno
+// en un día concreto ("day:shift" → blocks / need), y actividades para todas.
+let SHIFT_INDEX = new Map(); // objeto turno → índice
+let OVERRIDE_BLOCKS = new Map();
+let OVERRIDE_NEED = new Map();
+let SHIFTS_REF = [];
+
+function needOn(day, si) {
+  const o = OVERRIDE_NEED.get(`${day}:${si}`);
+  return o != null ? o : SHIFTS_REF[si].workersNeeded;
+}
+
 function isLocked(day, si, workerId) {
   return LOCKED.has(`${day}:${si}:${workerId}`);
 }
@@ -57,10 +69,38 @@ function blockHours(start, end) {
 
 // Sáb = 5, Dom = 6. Si el turno tiene weekendBlocks y el día es fin de semana, los usa.
 function getBlocks(shift, dayIndex) {
+  const si = SHIFT_INDEX.get(shift);
+  if (si != null) {
+    const o = OVERRIDE_BLOCKS.get(`${dayIndex}:${si}`);
+    if (o) return o;
+  }
   if (isWeekendDay(dayIndex) && shift.weekendBlocks && shift.weekendBlocks.length > 0) {
     return shift.weekendBlocks;
   }
   return shift.blocks;
+}
+
+// Bloques de un día como intervalos absolutos (en horas desde el día 0),
+// encadenados igual que un turno: cada bloque va después del anterior.
+function absIntervals(day, blocks) {
+  const out = [];
+  let cursor = day * 24 + blocks[0].start;
+  for (const b of blocks) {
+    let start = day * 24 + b.start;
+    while (start < cursor) start += 24;
+    const end = start + blockHours(b.start, b.end);
+    out.push([start, end]);
+    cursor = end;
+  }
+  return out;
+}
+
+function overlapHours(a, b) {
+  let sum = 0;
+  for (const [s1, e1] of a) {
+    for (const [s2, e2] of b) sum += Math.max(0, Math.min(e1, e2) - Math.max(s1, s2));
+  }
+  return sum;
 }
 
 function shiftTotalHours(shift, dayIndex) {
@@ -273,7 +313,7 @@ function greedyAssign(config) {
     // Slots del dia que faltan (descontando lo fijado), mas restrictivos primero
     const slots = [];
     for (let si = 0; si < shifts.length; si++) {
-      for (let k = schedule[day][si].length; k < shifts[si].workersNeeded; k++) {
+      for (let k = schedule[day][si].length; k < needOn(day, si); k++) {
         slots.push(si);
       }
     }
@@ -907,7 +947,7 @@ function fillGaps(state, config) {
     const weekIndex = weekOf(day);
     for (let si = 0; si < numTypes; si++) {
       let guard = 0;
-      while (schedule[day][si].length < shifts[si].workersNeeded && guard < 20) {
+      while (schedule[day][si].length < needOn(day, si) && guard < 20) {
         guard++;
         const hrs = shiftHrsByDay[day][si];
 
@@ -962,6 +1002,8 @@ export function generateSchedule(config) {
     maxConsecutiveDays = 6, // tope duro de dias seguidos trabajados (0 = sin limite)
     pinned = [], // [{ day, shift, worker }] turnos que pone la persona a mano
     unavailable = [], // [{ day, worker }] días en que alguien no puede trabajar
+    dayOverrides = [], // [{ day, shift, blocks?, need? }] turnos distintos ciertos días
+    events = [], // [{ day, name, blocks }] actividades para todas (ej. celebración)
   } = config;
 
   // Saneamiento de entrada: nunca confiar en lo que llega del formulario
@@ -981,6 +1023,20 @@ export function generateSchedule(config) {
   }
 
   CAL_START = ((Math.round(Number(startWeekday) || 0) % 7) + 7) % 7;
+  SHIFTS_REF = shifts;
+  SHIFT_INDEX = new Map(shifts.map((s, i) => [s, i]));
+  OVERRIDE_BLOCKS = new Map();
+  OVERRIDE_NEED = new Map();
+  const validBlock = (b) => b && Number.isFinite(b.start) && Number.isFinite(b.end) && b.start >= 0 && b.start < 24 && b.end >= 0 && b.end < 24;
+  for (const o of dayOverrides) {
+    const si = shiftIndexMap[o.shift];
+    if (si == null || !Number.isInteger(o.day) || o.day < 0 || o.day >= totalDays) continue;
+    if (Array.isArray(o.blocks) && o.blocks.length && o.blocks.every(validBlock)) OVERRIDE_BLOCKS.set(`${o.day}:${si}`, o.blocks);
+    if (Number.isFinite(o.need)) OVERRIDE_NEED.set(`${o.day}:${si}`, Math.max(0, Math.round(o.need)));
+  }
+  const evs = events
+    .filter((e) => Number.isInteger(e.day) && e.day >= 0 && e.day < totalDays && Array.isArray(e.blocks) && e.blocks.length && e.blocks.every(validBlock))
+    .map((e) => ({ day: e.day, name: String(e.name || 'Actividad'), blocks: e.blocks, hours: e.blocks.reduce((sum, b) => sum + blockHours(b.start, b.end), 0) }));
   const weeks = weekOf(totalDays - 1) + 1; // semanas de calendario que toca el periodo
 
   // Fijados y no disponibles válidos (dentro del periodo y sin choques obvios)
@@ -1002,7 +1058,7 @@ export function generateSchedule(config) {
 
   const fullConfig = {
     workerNames, shifts, weeks, totalDays, minRestHours, targetWeeklyHours, maxWeeklyHours,
-    weekendPriority, maxConsecutiveDays,
+    weekendPriority, maxConsecutiveDays, events: evs,
   };
 
   // Horas reales de cada turno en cada dia (weekdays/weekend pueden diferir)
@@ -1060,6 +1116,23 @@ export function generateSchedule(config) {
       }
     }
 
+    // Actividades para todas: suman horas, salvo lo que ya cae dentro de su turno
+    const eventHours = {};
+    for (const ev of evs) {
+      const evIntervals = absIntervals(ev.day, ev.blocks);
+      const own = [];
+      for (let d = Math.max(0, ev.day - 1); d <= ev.day; d++) {
+        for (let si = 0; si < shifts.length; si++) {
+          if (schedule[d][si].includes(w.id)) own.push(...absIntervals(d, getBlocks(shifts[si], d)));
+        }
+      }
+      const extra = ev.hours - overlapHours(evIntervals, own);
+      eventHours[ev.day] = (eventHours[ev.day] || 0) + extra;
+      const wk = weekOf(ev.day);
+      weeklyHrs[wk] = (weeklyHrs[wk] || 0) + extra;
+      total += extra;
+    }
+
     const weeklyBreakdown = {};
     for (let wk = 0; wk < weeks; wk++) weeklyBreakdown[wk] = weeklyHrs[wk] || 0;
 
@@ -1104,6 +1177,7 @@ export function generateSchedule(config) {
       minRestObserved,
       weeklyHours: weeklyBreakdown,
       avgWeeklyHours: Math.round((total / (totalDays / 7)) * 10) / 10,
+      eventHours,
     };
   });
 
@@ -1112,8 +1186,8 @@ export function generateSchedule(config) {
   const warnings = [];
   for (let d = 0; d < totalDays; d++) {
     for (let si = 0; si < shifts.length; si++) {
-      if (schedule[d][si].length < shifts[si].workersNeeded) {
-        const missing = shifts[si].workersNeeded - schedule[d][si].length;
+      if (schedule[d][si].length < needOn(d, si)) {
+        const missing = needOn(d, si) - schedule[d][si].length;
         gaps.push({ day: d, shift: si, missing });
         warnings.push(`Día ${d + 1} (${DAY_NAMES[dow(d)]}): faltan ${missing} en "${shifts[si].name}"`);
       }
@@ -1142,16 +1216,34 @@ export function generateSchedule(config) {
     if (hrs > maxWeeklyHours + 1e-9) pinIssues.push({ day: d, shift: si, worker: wid, kind: 'cap', value: hrs });
   }
 
+  // Las actividades para todas no bloquean la cobertura de turnos; si con
+  // ellas alguien pasa del tope semanal, se avisa.
+  const eventIssues = [];
+  if (evs.length) {
+    stats.forEach((st, wid) => {
+      for (let wk = 0; wk < weeks; wk++) {
+        if (st.weeklyHours[wk] > maxWeeklyHours + 1e-9 && evs.some((e) => weekOf(e.day) === wk && (st.eventHours[e.day] || 0) > 0)) {
+          eventIssues.push({ worker: wid, week: wk, hours: st.weeklyHours[wk] });
+        }
+      }
+    });
+  }
+
   let totalPeriodHours = 0;
   for (let d = 0; d < totalDays; d++) {
     for (let si = 0; si < shifts.length; si++) {
-      totalPeriodHours += shiftHrsByDay[d][si] * shifts[si].workersNeeded;
+      totalPeriodHours += shiftHrsByDay[d][si] * needOn(d, si);
     }
   }
 
   const result = {
     schedule, stats, warnings, gaps, pinIssues, totalDays, startWeekday: CAL_START, shifts, workerNames,
     weeks, dayNames: DAY_NAMES,
+    shiftHrsByDay,
+    blocksByDay: Array.from({ length: totalDays }, (_, d) => shifts.map((s) => getBlocks(s, d))),
+    needByDay: Array.from({ length: totalDays }, (_, d) => shifts.map((_, si) => needOn(d, si))),
+    events: evs,
+    eventIssues,
     locked: [...LOCKED].map((k) => { const [day, shift, worker] = k.split(':').map(Number); return { day, shift, worker }; }),
     unavailable: [...UNAVAILABLE].map((k) => { const [worker, day] = k.split(':').map(Number); return { day, worker }; }),
     targetTotalHours: Math.round(totalPeriodHours / workerNames.length * 10) / 10,
@@ -1163,5 +1255,9 @@ export function generateSchedule(config) {
   CAL_START = 0;
   LOCKED = new Set();
   UNAVAILABLE = new Set();
+  SHIFT_INDEX = new Map();
+  OVERRIDE_BLOCKS = new Map();
+  OVERRIDE_NEED = new Map();
+  SHIFTS_REF = [];
   return result;
 }

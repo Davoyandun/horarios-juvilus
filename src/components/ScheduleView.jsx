@@ -37,8 +37,29 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
   const working = status === 'working';
   const [menu, setMenu] = useState(null); // { worker, day, date, x, y }
 
+  // Horario, horas y personas de cada turno en cada día (con días especiales)
+  const hrsOn = (day, si, di) => result.shiftHrsByDay?.[day]?.[si] ?? shiftHoursForDay(shifts[si], di);
+  const blocksOn = (day, si, di) => result.blocksByDay?.[day]?.[si] ?? blocksForDay(shifts[si], di);
+  const needOn = (day, si) => result.needByDay?.[day]?.[si] ?? shifts[si].workersNeeded;
+
   const missingByDay = Array.from({ length: totalDays }, (_, d) =>
-    shifts.reduce((sum, s, si) => sum + Math.max(0, s.workersNeeded - schedule[d][si].length), 0));
+    shifts.reduce((sum, s, si) => sum + Math.max(0, needOn(d, si) - schedule[d][si].length), 0));
+
+  // Días especiales: marcas en la cabecera y lista agrupada
+  const specialByDay = new Map((generated.specialDays || []).map((x) => [x.day, x.labels]));
+  const eventsByDay = new Map();
+  for (const ev of result.events || []) {
+    if (!eventsByDay.has(ev.day)) eventsByDay.set(ev.day, []);
+    eventsByDay.get(ev.day).push(ev);
+  }
+  const specialGroups = new Map(); // texto → [fechas]
+  for (const [day, labels] of specialByDay) {
+    for (const text of labels) {
+      if (!specialGroups.has(text)) specialGroups.set(text, []);
+      specialGroups.get(text).push(addDays(start, day));
+    }
+  }
+  const eventIssues = result.eventIssues || [];
 
   // Cambios a mano por "fecha|tutora"
   const manualMap = new Map();
@@ -120,6 +141,30 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
         </li>
       </ul>
 
+      {specialGroups.size > 0 && (
+        <section className="specials" aria-labelledby="specials-title">
+          <h3 id="specials-title">Días especiales</h3>
+          <ul>
+            {[...specialGroups.entries()].map(([text, dates]) => (
+              <li key={text}>
+                <span className="special-dot" aria-hidden="true" />
+                <span><strong>{text}</strong> <span className="specials-dates">{dates.map((d) => formatShortDate(d)).join(', ')}</span></span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {eventIssues.length > 0 && (
+        <div className="notice notice-warn" role="status">
+          <AlertIcon />
+          <div>
+            <strong>Con las actividades, alguien pasa del tope semanal.</strong>
+            <span> {[...new Set(eventIssues.map((i) => `${workerNames[i.worker]} (${formatDuration(i.hours)} en la semana ${i.week + 1})`))].join(', ')}. Los turnos siguen cubiertos; decide si compensas con un día libre.</span>
+          </div>
+        </div>
+      )}
+
       {weeks.map((days, w) => {
         const inRange = days.filter(Boolean);
         const first = inRange[0].date;
@@ -141,10 +186,13 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
                       if (!info) return <th key={di} scope="col" className="col-day is-out"><span className="day-name">{d}</span></th>;
                       const gap = missingByDay[info.day] > 0;
                       const monthStart = info.date.getDate() === 1;
+                      const special = specialByDay.get(info.day);
                       return (
-                        <th key={di} scope="col" className={`col-day${di >= 5 ? ' weekend' : ''}${gap ? ' has-gap' : ''}`}>
+                        <th key={di} scope="col" className={`col-day${di >= 5 ? ' weekend' : ''}${gap ? ' has-gap' : ''}${special ? ' is-special' : ''}`}
+                          title={special ? special.join('\n') : undefined}>
                           <span className="day-name">{d}</span>
                           <span className="day-num">{monthStart ? formatShortDate(info.date) : info.date.getDate()}</span>
+                          {special && <span className="special-dot" aria-label={`Día especial: ${special.join('; ')}`} />}
                         </th>
                       );
                     })}
@@ -152,6 +200,25 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
                   </tr>
                 </thead>
                 <tbody>
+                  {days.some((info) => info && eventsByDay.has(info.day)) && (
+                    <tr className="event-row">
+                      <th scope="row" className="col-name">Todas</th>
+                      {days.map((info, di) => {
+                        const evs = info ? eventsByDay.get(info.day) : null;
+                        return (
+                          <td key={di}>
+                            {evs && evs.map((ev, k) => (
+                              <span key={k} className="event-chip" title={`${ev.name}: ${blocksLabel(ev.blocks)}`}>
+                                <strong>{ev.name}</strong>
+                                <span>{blocksLabel(ev.blocks)}</span>
+                              </span>
+                            ))}
+                          </td>
+                        );
+                      })}
+                      <td />
+                    </tr>
+                  )}
                   {workerNames.map((name, wi) => {
                     let weekHours = 0;
                     const cells = days.map((info, di) => {
@@ -162,9 +229,10 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
                       shifts.forEach((s, si) => {
                         if (schedule[info.day][si].includes(wi)) {
                           mine.push(si);
-                          weekHours += shiftHoursForDay(s, di);
+                          weekHours += hrsOn(info.day, si, di);
                         }
                       });
+                      weekHours += result.stats[wi]?.eventHours?.[info.day] || 0;
                       const label = `${name}, ${longDay.format(info.date)}`;
                       const open = (e) => {
                         const r = e.currentTarget.getBoundingClientRect();
@@ -207,7 +275,7 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
                       }
 
                       const tip = mine.length
-                        ? mine.map((si) => `${shifts[si].name}: ${blocksLabel(blocksForDay(shifts[si], di))}`).join('; ')
+                        ? mine.map((si) => `${shifts[si].name}: ${blocksLabel(blocksOn(info.day, si, di))}`).join('; ')
                         : 'Libre';
                       return (
                         <td key={di} className={`cell${di >= 5 ? ' weekend' : ''}`}>

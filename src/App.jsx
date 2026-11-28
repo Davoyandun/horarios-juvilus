@@ -5,6 +5,7 @@ import StatsView from './components/StatsView';
 import { loadSaved, save, clearSaved } from './lib/storage';
 import { MAX_WORKERS, paletteFor, parseISODate, toISODate } from './lib/format';
 import { defaultPeriod, resolvePeriod, dayIndexOf, MAX_DAYS, PERIOD_MODES } from './lib/period';
+import { resolveDayRules, sanitizeRules } from './lib/dayRules';
 import './App.css';
 
 // ─── Valores iniciales ───────────────────────────────────────────
@@ -47,6 +48,8 @@ function defaultSettings() {
     // Cambios a mano: turnos fijados y días en que alguien no puede trabajar.
     // Se guardan por fecha, así siguen valiendo si cambias el periodo.
     manual: { pins: [], off: [] },
+    // Días especiales: otro horario o cantidad de personas, o actividades para todas
+    dayRules: [],
     minRestHours: 11,
     targetWeeklyHours: 40,
     maxWeeklyHours: 48,
@@ -106,6 +109,7 @@ function restore(saved) {
       off: Array.isArray(m.off) ? m.off.filter((x) => x && okDate(x.date) && isNum(x.worker)) : [],
     };
   }
+  out.dayRules = sanitizeRules(s.dayRules);
   for (const k of ['minRestHours', 'targetWeeklyHours', 'maxWeeklyHours', 'weekendPriority', 'maxConsecutiveDays']) {
     if (isNum(s[k])) out[k] = s[k];
   }
@@ -114,6 +118,7 @@ function restore(saved) {
 
 // Lo que el generador necesita (y con lo que se detecta si el horario quedó desactualizado)
 function generatorInput(st, period) {
+  const special = resolveDayRules(st.dayRules, period, st.shifts.length);
   const inPeriod = (x) => x.worker < st.workerCount && dayIndexOf(x.date, period.start, period.totalDays) != null;
   return {
     workerNames: st.workerNames.slice(0, st.workerCount).map((n, i) => n.trim() || `Tutora ${i + 1}`),
@@ -124,6 +129,8 @@ function generatorInput(st, period) {
       .map((x) => ({ day: dayIndexOf(x.date, period.start, period.totalDays), shift: x.shift, worker: x.worker })),
     unavailable: st.manual.off.filter(inPeriod)
       .map((x) => ({ day: dayIndexOf(x.date, period.start, period.totalDays), worker: x.worker })),
+    dayOverrides: special.dayOverrides,
+    events: special.events,
     minRestHours: st.minRestHours,
     targetWeeklyHours: st.targetWeeklyHours,
     maxWeeklyHours: st.maxWeeklyHours,
@@ -193,6 +200,8 @@ export default function App() {
     const key = inputKey;
     const startDate = toISODate(period.start);
     const periodLabel = period.label;
+    const specialDays = [...resolveDayRules(settings.dayRules, period, settings.shifts.length, settings.shifts).labels.entries()]
+      .map(([day, labels]) => ({ day, labels }));
     const rules = {
       minRestHours: input.minRestHours,
       targetWeeklyHours: input.targetWeeklyHours,
@@ -205,7 +214,7 @@ export default function App() {
       worker.terminate();
       workerRef.current = null;
       if (e.data.ok) {
-        setGenerated({ key, startDate, periodLabel, rules, result: e.data.result, createdAt: Date.now() });
+        setGenerated({ key, startDate, periodLabel, specialDays, rules, result: e.data.result, createdAt: Date.now() });
         setStatus('idle');
         setActiveTab('schedule');
       } else {

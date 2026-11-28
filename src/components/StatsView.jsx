@@ -22,7 +22,9 @@ export default function StatsView({ generated, isStale }) {
   const maxH = Math.max(...hours);
   const minH = Math.min(...hours);
   const gap = maxH - minH;
-  const longestShift = Math.max(...shifts.flatMap((s) => [shiftHoursForDay(s, 0), shiftHoursForDay(s, 5)]));
+  const longestShift = result.shiftHrsByDay
+    ? Math.max(...result.shiftHrsByDay.flat(), 0)
+    : Math.max(...shifts.flatMap((s) => [shiftHoursForDay(s, 0), shiftHoursForDay(s, 5)]));
 
   const maxWeekly = Math.max(...stats.flatMap((s) => Object.values(s.weeklyHours)));
   const rests = stats.map((s) => s.minRestObserved).filter((r) => r != null);
@@ -52,8 +54,11 @@ export default function StatsView({ generated, isStale }) {
     },
     {
       ok: maxWeekly <= rules.maxWeeklyHours + 1e-9,
-      title: `Ninguna semana pasa de ${formatDuration(maxWeekly)}`,
-      detail: `El tope es ${rules.maxWeeklyHours} h por semana.`,
+      title: maxWeekly <= rules.maxWeeklyHours + 1e-9
+        ? `Ninguna semana pasa de ${formatDuration(maxWeekly)}`
+        : `Alguna semana llega a ${formatDuration(maxWeekly)}`,
+      detail: `El tope es ${rules.maxWeeklyHours} h por semana.`
+        + ((result.eventIssues || []).length ? ' Se pasa solo por las actividades para todas; los turnos respetan el tope.' : ''),
     },
     {
       ok: minRest == null || minRest >= rules.minRestHours - 1e-9,
