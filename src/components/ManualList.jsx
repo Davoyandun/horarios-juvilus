@@ -62,7 +62,7 @@ export default function ManualList({ manual, shifts, workerNames, workerCount, p
       </div>
 
       {entries.length === 0 ? (
-        <p className="empty">Todavía no hay cambios a mano. El generador decide todos los turnos.</p>
+        <p className="empty">Todavía no hay cambios por tutora. El generador decide todos los turnos.</p>
       ) : (
         <>
           <ul className="manual-list">
@@ -94,8 +94,8 @@ export default function ManualList({ manual, shifts, workerNames, workerCount, p
             })}
           </ul>
           <button type="button" className="btn btn-link" onClick={() => {
-            if (window.confirm('¿Quitar todos los cambios a mano?')) onClear();
-          }}>Quitar todos los cambios a mano</button>
+            if (window.confirm('¿Quitar todos los cambios por tutora?')) onClear();
+          }}>Quitar todos los cambios por tutora</button>
         </>
       )}
     </div>

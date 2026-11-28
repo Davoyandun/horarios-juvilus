@@ -213,18 +213,23 @@ export default function DayRules({ rules, shifts, period, onChange }) {
         </article>
       ))}
 
-      <div className="day-rule-add">
-        <button type="button" className="btn btn-ghost" onClick={() => onChange([...rules, newDayRule(startISO, shifts)])}>
-          <PlusIcon /> Día con horario propio
+      <div className="add-options" role="group" aria-label="Agregar un día especial">
+        <button type="button" className="add-option" onClick={() => onChange([...rules, newDayRule(startISO, shifts)])}>
+          <strong><PlusIcon /> Feriado o día distinto</strong>
+          <span>Cambia todos los turnos esos días. Ej.: un feriado con una sola tutora de 07:00 a 07:00.</span>
         </button>
-        <button type="button" className="btn btn-ghost" onClick={addHolidays} disabled={!!period.error}>
-          <PlusIcon /> Feriados nacionales del periodo
+        <button type="button" className="add-option" onClick={() => onChange([...rules, newShiftRule(startISO, shifts)])}>
+          <strong><PlusIcon /> Cambiar un turno</strong>
+          <span>Otro horario u otra cantidad de personas en un turno. Ej.: todos los viernes, 1 tutora.</span>
         </button>
-        <button type="button" className="btn btn-ghost" onClick={() => onChange([...rules, newShiftRule(startISO, shifts)])}>
-          <PlusIcon /> Cambiar un turno ciertos días
+        <button type="button" className="add-option" onClick={() => onChange([...rules, newEventRule(startISO)])}>
+          <strong><PlusIcon /> Actividad para todas</strong>
+          <span>Todas van un rato y se les suman las horas. Ej.: celebración el 23 de 15:00 a 18:00.</span>
         </button>
-        <button type="button" className="btn btn-ghost" onClick={() => onChange([...rules, newEventRule(startISO)])}>
-          <PlusIcon /> Actividad para todas
+      </div>
+      <div>
+        <button type="button" className="btn btn-link" onClick={addHolidays} disabled={!!period.error}>
+          Cargar los feriados nacionales de Ecuador de este periodo
         </button>
       </div>
       {notice && <p className="field-hint" role="status">{notice}</p>}

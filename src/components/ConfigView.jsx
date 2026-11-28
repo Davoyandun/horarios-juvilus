@@ -42,8 +42,27 @@ export default function ConfigView({
 
   const removeShift = (si) => {
     if (shifts.length <= 1) return;
-    if (!window.confirm(`¿Quitar "${shifts[si].name}"?`)) return;
-    update((prev) => ({ shifts: prev.shifts.filter((_, i) => i !== si) }));
+    const linked = settings.manual.pins.filter((p) => p.shift === si).length
+      + settings.dayRules.filter((r) => r.kind === 'shift' && r.shift === si).length;
+    const extra = linked ? ` También se quitan ${linked} ${linked === 1 ? 'cambio o regla que lo usa' : 'cambios o reglas que lo usan'}.` : '';
+    if (!window.confirm(`¿Quitar "${shifts[si].name}"?${extra}`)) return;
+    // Los cambios por tutora y los días especiales guardan el turno por su
+    // posición: al quitar uno hay que correr los de después.
+    const shiftIdx = (i) => (i > si ? i - 1 : i);
+    update((prev) => ({
+      shifts: prev.shifts.filter((_, i) => i !== si),
+      manual: {
+        pins: prev.manual.pins.filter((p) => p.shift !== si).map((p) => ({ ...p, shift: shiftIdx(p.shift) })),
+        off: prev.manual.off,
+      },
+      dayRules: prev.dayRules
+        .filter((r) => !(r.kind === 'shift' && r.shift === si))
+        .map((r) => {
+          if (r.kind === 'shift') return { ...r, shift: shiftIdx(r.shift) };
+          if (r.kind === 'day') return { ...r, shifts: (r.shifts || []).filter((_, i) => i !== si) };
+          return r;
+        }),
+    }));
   };
 
   const setName = (i, name) => update((prev) => {
@@ -88,9 +107,29 @@ export default function ConfigView({
 
   const working = status === 'working';
 
+  // Guía de uso: se muestra hasta que la persona la oculta (en este navegador)
+  const [showGuide, setShowGuide] = useState(() => {
+    try { return window.localStorage.getItem('horarios-juvilus:guia') !== 'oculta'; } catch { return true; }
+  });
+  const hideGuide = () => {
+    setShowGuide(false);
+    try { window.localStorage.setItem('horarios-juvilus:guia', 'oculta'); } catch { /* sin almacenamiento */ }
+  };
+
   return (
     <div className="prepare">
       <div className="prepare-main">
+        {showGuide && (
+          <aside className="guide" aria-label="Cómo se usa">
+            <ol>
+              <li><strong>Elige el periodo</strong> y escribe los nombres de las tutoras.</li>
+              <li><strong>Revisa los turnos, los días especiales y las reglas.</strong> Vienen con valores de ejemplo que puedes cambiar.</li>
+              <li><strong>Pulsa «Generar horario».</strong> Después puedes tocar cualquier celda para cambiarla, e imprimir o guardar en PDF.</li>
+            </ol>
+            <button type="button" className="btn btn-link" onClick={hideGuide}>Entendido, ocultar</button>
+          </aside>
+        )}
+
         {/* ── Periodo ── */}
         <section className="section" aria-labelledby="sec-periodo">
           <header className="section-head">
@@ -152,7 +191,7 @@ export default function ConfigView({
         <section className="section" aria-labelledby="sec-especiales">
           <header className="section-head">
             <h2 id="sec-especiales">Días especiales</h2>
-            <p>Cambia el horario o cuántas personas hacen falta en un turno ciertos días (por ejemplo, todos los viernes), o agrega una actividad para todas en una fecha.</p>
+            <p>Para todo el equipo: días en que los turnos son distintos a lo normal, como feriados, los viernes o una celebración.</p>
           </header>
           <DayRules
             rules={settings.dayRules}
@@ -208,11 +247,11 @@ export default function ConfigView({
           </div>
         </section>
 
-        {/* ── Cambios a mano ── */}
+        {/* ── Cambios por tutora ── */}
         <section className="section" aria-labelledby="sec-manual">
           <header className="section-head">
-            <h2 id="sec-manual">Cambios a mano</h2>
-            <p>Fija un turno a una tutora en una fecha, o marca los días en que no puede trabajar. El generador respeta esto y reparte lo demás con todas las reglas. También puedes hacerlo tocando una celda del horario.</p>
+            <h2 id="sec-manual">Cambios por tutora</h2>
+            <p>Para una tutora concreta: fija qué turno hace en una fecha, o marca los días en que no puede trabajar (vacaciones, permisos). El generador lo respeta y reparte lo demás con todas las reglas. También puedes hacerlo tocando una celda del horario.</p>
           </header>
           <ManualList
             manual={settings.manual}
@@ -232,6 +271,21 @@ export default function ConfigView({
 
       {/* ── Resumen fijo ── */}
       <aside className="summary" aria-label="Resumen">
+        <nav className="jump" aria-label="Ir a una sección">
+          {[
+            ['sec-periodo', 'Periodo'],
+            ['sec-tutoras', `Tutoras (${workerCount})`],
+            ['sec-turnos', `Turnos (${shifts.length})`],
+            ['sec-especiales', `Días especiales${settings.dayRules.length ? ` (${settings.dayRules.length})` : ''}`],
+            ['sec-reglas', 'Reglas'],
+            ['sec-manual', `Cambios por tutora${settings.manual.pins.length + settings.manual.off.length ? ` (${settings.manual.pins.length + settings.manual.off.length})` : ''}`],
+          ].map(([id, label]) => (
+            <a key={id} href={`#${id}`} onClick={(e) => {
+              e.preventDefault();
+              document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }}>{label}</a>
+          ))}
+        </nav>
         <h2>Resumen</h2>
         {period.error
           ? <p className="error" role="alert">{period.error}</p>

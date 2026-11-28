@@ -1225,7 +1225,9 @@ export function generateSchedule(config) {
   for (const key of LOCKED) {
     const [d, si, wid] = key.split(':').map(Number);
     const wk = weekOf(d);
-    const hrs = stats[wid].weeklyHours[wk];
+    // Solo horas de turnos (las actividades para todas se avisan aparte)
+    const evHrs = evs.filter((e) => weekOf(e.day) === wk).reduce((sum, e) => sum + (stats[wid].eventHours[e.day] || 0), 0);
+    const hrs = stats[wid].weeklyHours[wk] - evHrs;
     if (hrs > maxWeeklyHours + 1e-9) pinIssues.push({ day: d, shift: si, worker: wid, kind: 'cap', value: hrs });
   }
 

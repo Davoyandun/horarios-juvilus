@@ -34,7 +34,7 @@ export default function StatsView({ generated, isStale }) {
   const checks = [
     ...(lockedCount || offCount ? [{
       ok: pinIssues.length === 0,
-      title: pinIssues.length === 0 ? 'Los cambios a mano encajan con las reglas' : 'Algo de lo fijado a mano rompe una regla',
+      title: pinIssues.length === 0 ? 'Los cambios por tutora encajan con las reglas' : 'Algo de lo que fijaste rompe una regla',
       detail: `${lockedCount} ${lockedCount === 1 ? 'turno fijado' : 'turnos fijados'} y ${offCount} ${offCount === 1 ? 'día' : 'días'} de «no puede», todos respetados.`
         + (pinIssues.length ? ' Revisa el aviso en el horario.' : ''),
     }] : []),
@@ -49,7 +49,7 @@ export default function StatsView({ generated, isStale }) {
       detail: gap < 1e-9
         ? `${formatDuration(maxH)} cada una en el periodo.`
         : gap <= longestShift + 1e-9
-          ? 'Es menos de un turno: los turnos del periodo no se pueden dividir en partes iguales.'
+          ? `Es menos que un turno, así que no se puede igualar más: los turnos del periodo no se reparten exacto entre ${stats.length} tutoras.`
           : 'Es más de un turno. Prueba con otra cantidad de semanas o revisa las reglas.',
     },
     {
@@ -103,7 +103,7 @@ export default function StatsView({ generated, isStale }) {
               <tr>
                 <th scope="col">Tutora</th>
                 <th scope="col" className="col-bar">Horas del periodo</th>
-                <th scope="col">Por semana</th>
+                <th scope="col">Promedio semanal</th>
                 {shifts.map((s, i) => {
                   const p = paletteFor(s, i);
                   return (
@@ -116,9 +116,9 @@ export default function StatsView({ generated, isStale }) {
                   );
                 })}
                 <th scope="col">Días libres</th>
-                <th scope="col">Findes libres</th>
-                <th scope="col">Racha máx.</th>
-                <th scope="col">Descanso mín.</th>
+                <th scope="col">Fines de semana libres</th>
+                <th scope="col">Máx. días seguidos</th>
+                <th scope="col">Descanso más corto</th>
               </tr>
             </thead>
             <tbody>

@@ -77,7 +77,7 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
           <h2>{title}</h2>
           <p>
             {workerNames.length} tutoras, {shifts.length} {shifts.length === 1 ? 'turno' : 'turnos'}, {totalDays} días
-            {manualCount > 0 ? `, ${manualCount} ${manualCount === 1 ? 'cambio' : 'cambios'} a mano` : ''}.
+            {manualCount > 0 ? `, ${manualCount} ${manualCount === 1 ? 'cambio' : 'cambios'} por tutora` : ''}.
           </p>
         </div>
         <div className="page-actions no-print">
@@ -90,7 +90,7 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
 
       {isStale && (
         <div className="notice notice-info no-print" role="status">
-          <span>Hay cambios que aún no están en este horario. Genéralo de nuevo para aplicarlos; lo fijado a mano se respeta.</span>
+          <span>Hay cambios que aún no están en este horario. Genéralo de nuevo para aplicarlos; lo que fijaste se respeta.</span>
           <button type="button" className="btn btn-small" onClick={onRegenerate} disabled={working}>
             {working ? 'Generando…' : 'Aplicar y generar de nuevo'}
           </button>
@@ -102,7 +102,7 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
           <AlertIcon />
           <div>
             <strong>{warnings.length === 1 ? 'Queda 1 turno sin cubrir.' : `Quedan ${warnings.length} turnos sin cubrir.`}</strong>
-            <span> No alcanzan las tutoras con las reglas y los cambios a mano actuales: agrega una tutora, sube el tope semanal, baja el descanso mínimo o quita algún día marcado como «no puede». Los días afectados están en rojo.</span>
+            <span> No alcanzan las tutoras con las reglas y los cambios por tutora actuales: agrega una tutora, sube el tope semanal, baja el descanso mínimo o quita algún día marcado como «no puede». Los días afectados están en rojo.</span>
           </div>
         </div>
       )}
@@ -111,7 +111,7 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
         <div className="notice notice-warn" role="status">
           <AlertIcon />
           <div>
-            <strong>Algo de lo que fijaste a mano rompe una regla.</strong>
+            <strong>Algo de lo que fijaste rompe una regla.</strong>
             <span> {describePinIssues(pinIssues, workerNames, start, rules)}</span>
           </div>
         </div>
@@ -279,7 +279,7 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
                       return (
                         <td key={di} className={`cell${di >= 5 ? ' weekend' : ''}`}>
                           <button type="button" className="cell-btn" onClick={open} title={tip}
-                            aria-label={`${label}: ${m?.type === 'off' ? 'no puede trabajar' : tip}${m ? ' (cambio a mano)' : ''}. Cambiar`}
+                            aria-label={`${label}: ${m?.type === 'off' ? 'no puede trabajar' : tip}${m ? ' (cambio por tutora)' : ''}. Cambiar`}
                             aria-haspopup="menu" aria-expanded={isOpen ? 'true' : 'false'}
                             disabled={wi >= workerCount}>
                             {content}
@@ -312,6 +312,19 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
           </section>
         );
       })}
+
+      <section className="totals" aria-labelledby="totals-title">
+        <h3 id="totals-title">Total del periodo</h3>
+        <p>Las horas se igualan en todo el periodo; cada semana puede variar un poco.</p>
+        <ul>
+          {result.stats.map((st, wi) => (
+            <li key={wi}>
+              <span>{workerNames[wi]}</span>
+              <strong>{formatDuration(st.totalHours)}</strong>
+            </li>
+          ))}
+        </ul>
+      </section>
 
       {menu && (
         <CellMenu

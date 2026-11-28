@@ -62,8 +62,8 @@ export default function PeriodEditor({ value, resolved, onChange }) {
             </div>
           </div>
           <div className="field">
-            <span className="field-label">Atajos</span>
-            <div className="chips">
+            <span className="field-label" aria-hidden="true">&nbsp;</span>
+            <div className="chips" role="group" aria-label="Atajos">
               <button type="button" className={`chip${value.month === thisMonth ? ' is-on' : ''}`}
                 onClick={() => onChange({ month: thisMonth })}>Este mes</button>
               <button type="button" className={`chip${value.month === nextMonth ? ' is-on' : ''}`}
