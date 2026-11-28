@@ -403,11 +403,11 @@ function ShiftEditor({ shift, index, canRemove, onChange, onRemove }) {
       <div className="shift-meta">
         {mode !== 'weekly' ? (
           <label className="inline-field">
-            <span>Personas a la vez</span>
-            <Stepper value={shift.workersNeeded} min={1} max={10} label={`personas en ${shift.name}`}
+            <span>Tutoras a la vez</span>
+            <Stepper value={shift.workersNeeded} min={1} max={10} label={`tutoras a la vez en ${shift.name}`}
               onChange={(v) => onChange({ workersNeeded: v })} />
           </label>
-        ) : <span className="inline-field">Personas y horario por día</span>}
+        ) : <span className="inline-field">Horario y tutoras de cada día</span>}
         <div className="swatches" role="radiogroup" aria-label={`Color de ${shift.name}`}>
           {SHIFT_PALETTE.map((c) => (
             <button key={c.id} type="button" role="radio" aria-checked={p.id === c.id}
@@ -441,6 +441,10 @@ function ShiftEditor({ shift, index, canRemove, onChange, onRemove }) {
 
       {mode === 'weekly' && (
         <ul className="week-days">
+          <li className="week-days-head" aria-hidden="true">
+            <span>Día y horario <em>(toca un día para cambiar su horario)</em></span>
+            <span>Tutoras a la vez</span>
+          </li>
           {shift.weekly.map((d, di) => {
             const isOpen = openDay === di;
             const off = d.need === 0;
@@ -454,7 +458,7 @@ function ShiftEditor({ shift, index, canRemove, onChange, onRemove }) {
                       {off ? 'No se cubre' : `${blocksLabel(d.blocks)} (${formatDuration(hoursOf(d.blocks))})`}
                     </span>
                   </button>
-                  <Stepper value={d.need} min={0} max={10} label={`personas el ${DAY_NAMES_FULL[di].toLowerCase()}`}
+                  <Stepper value={d.need} min={0} max={10} label={`tutoras a la vez el ${DAY_NAMES_FULL[di].toLowerCase()}`}
                     onChange={(v) => setDay(di, { need: v })} />
                 </div>
                 {isOpen && (

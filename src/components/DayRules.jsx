@@ -149,8 +149,8 @@ export default function DayRules({ rules, shifts, period, onChange }) {
                           </label>
                           {x.on && (
                             <span className="inline-field">
-                              <span>Personas</span>
-                              <Stepper value={x.need} min={1} max={10} label={`personas en ${s.name}`}
+                              <span>Tutoras a la vez</span>
+                              <Stepper value={x.need} min={1} max={10} label={`tutoras a la vez en ${s.name}`}
                                 onChange={(v) => setX({ need: v })} />
                             </span>
                           )}
@@ -201,8 +201,8 @@ export default function DayRules({ rules, shifts, period, onChange }) {
                 </label>
                 {r.changeNeed && (
                   <div className="inline-field">
-                    <span>Personas a la vez</span>
-                    <Stepper value={r.need} min={0} max={10} label="personas ese día"
+                    <span>Tutoras a la vez</span>
+                    <Stepper value={r.need} min={0} max={10} label="tutoras a la vez ese día"
                       onChange={(v) => setRule(r.id, { need: v })} />
                     <span className="field-hint">{r.need === 0 ? 'Ese día no se cubre este turno.' : ''}</span>
                   </div>

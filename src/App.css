@@ -2366,3 +2366,45 @@ select:focus {
     display: none;
   }
 }
+
+/* Lista de días: que nunca se salga de la tarjeta */
+.week-days {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.week-day {
+  min-width: 0;
+}
+
+.week-days-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 6px 2px 12px;
+  color: var(--ink-3);
+  font-size: 0.8125rem;
+  font-weight: 700;
+}
+
+.week-days-head em {
+  font-style: normal;
+  font-weight: 400;
+}
+
+.week-day .stepper {
+  flex: none;
+}
+
+@media (max-width: 640px) {
+  .week-days-head em {
+    display: none;
+  }
+
+  .week-day-row {
+    flex-wrap: wrap;
+  }
+
+  .week-day-hours {
+    white-space: normal;
+  }
+}
