@@ -31,6 +31,26 @@ export default function StatsView({ generated, isStale }) {
   const minRest = rests.length ? Math.min(...rests) : null;
   const maxRun = Math.max(...stats.map((s) => s.maxConsecutiveWorkDays));
 
+  // Fines de semana y feriados trabajados por cada tutora
+  const holidaySet = new Set(result.holidayDays || []);
+  const startWeekday = result.startWeekday ?? 0;
+  const weekendStats = stats.map((_, wi) => {
+    let sat = 0; let sun = 0; let hol = 0;
+    for (let d = 0; d < totalDays; d++) {
+      if (!result.schedule[d].some((occ) => occ.includes(wi))) continue;
+      const wd = (startWeekday + d) % 7;
+      if (holidaySet.has(d)) hol++;
+      else if (wd === 5) sat++;
+      else if (wd === 6) sun++;
+    }
+    return { sat, sun, hol, total: sat + sun + hol };
+  });
+  const spread = (arr) => Math.max(...arr) - Math.min(...arr);
+  const range = (arr) => (spread(arr) === 0 ? `${arr[0]}` : `${Math.min(...arr)} a ${Math.max(...arr)}`);
+  const weTotals = weekendStats.map((x) => x.total);
+  const weFair = spread(weTotals) <= 1 && spread(weekendStats.map((x) => x.sat)) <= 1 && spread(weekendStats.map((x) => x.sun)) <= 1;
+  const freeWe = stats.map((s) => s.freeWeekends);
+
   const checks = [
     ...(lockedCount || offCount ? [{
       ok: pinIssues.length === 0,
@@ -51,6 +71,14 @@ export default function StatsView({ generated, isStale }) {
         : gap <= longestShift + 1e-9
           ? `Es menos que un turno, así que no se puede igualar más: los turnos del periodo no se reparten exacto entre ${stats.length} tutoras.`
           : 'Es más de un turno. Prueba con otra cantidad de semanas o revisa las reglas.',
+    },
+    {
+      ok: weFair,
+      title: weFair
+        ? 'Fines de semana y feriados repartidos por igual'
+        : 'Los fines de semana no quedaron del todo parejos',
+      detail: `Cada una trabaja ${range(weTotals)} días de fin de semana o feriado (sábados: ${range(weekendStats.map((x) => x.sat))}; domingos: ${range(weekendStats.map((x) => x.sun))}) y tiene ${range(freeWe)} fines de semana completos libres.`
+        + (weFair ? '' : ' Puede pasar con días marcados como «no puede» o turnos fijados; genera de nuevo o revisa esos cambios.'),
     },
     {
       ok: maxWeekly <= rules.maxWeeklyHours + 1e-9,
@@ -116,7 +144,6 @@ export default function StatsView({ generated, isStale }) {
                   );
                 })}
                 <th scope="col">Días libres</th>
-                <th scope="col">Fines de semana libres</th>
                 <th scope="col">Máx. días seguidos</th>
                 <th scope="col">Descanso más corto</th>
               </tr>
@@ -138,7 +165,6 @@ export default function StatsView({ generated, isStale }) {
                     <td key={si} className="num">{s.shiftCountsByIndex ? s.shiftCountsByIndex[si] : s.shiftCounts[sh.name]}</td>
                   ))}
                   <td className="num">{s.daysOff}</td>
-                  <td className="num">{s.freeWeekends} de {weekendCount}</td>
                   <td className={`num${s.maxConsecutiveWorkDays > rules.maxConsecutiveDays ? ' is-bad' : ''}`}>
                     {s.maxConsecutiveWorkDays} {s.maxConsecutiveWorkDays === 1 ? 'día' : 'días'}
                   </td>
@@ -147,6 +173,41 @@ export default function StatsView({ generated, isStale }) {
                   </td>
                 </tr>
               ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="review-block" aria-labelledby="per-weekend">
+        <h3 id="per-weekend">Fines de semana y feriados</h3>
+        <p className="block-hint">Cuántos de esos días trabaja cada una y cuántos fines de semana completos (sábado y domingo) tiene libres.</p>
+        <div className="table-scroll">
+          <table className="data">
+            <thead>
+              <tr>
+                <th scope="col">Tutora</th>
+                <th scope="col">Sábados</th>
+                <th scope="col">Domingos</th>
+                {holidaySet.size > 0 && <th scope="col">Feriados</th>}
+                <th scope="col">Total</th>
+                <th scope="col">Fines de semana libres</th>
+              </tr>
+            </thead>
+            <tbody>
+              {stats.map((s, i) => {
+                const w = weekendStats[i];
+                const mark = (v, arr) => (spread(arr) > 1 && (v === Math.max(...arr) || v === Math.min(...arr)) ? ' is-bad' : '');
+                return (
+                  <tr key={i}>
+                    <th scope="row">{s.name}</th>
+                    <td className={`num${mark(w.sat, weekendStats.map((x) => x.sat))}`}>{w.sat}</td>
+                    <td className={`num${mark(w.sun, weekendStats.map((x) => x.sun))}`}>{w.sun}</td>
+                    {holidaySet.size > 0 && <td className={`num${mark(w.hol, weekendStats.map((x) => x.hol))}`}>{w.hol} de {holidaySet.size}</td>}
+                    <td className={`num${mark(w.total, weTotals)}`}><strong>{w.total}</strong></td>
+                    <td className="num">{s.freeWeekends} de {weekendCount}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

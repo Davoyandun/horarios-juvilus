@@ -242,7 +242,7 @@ export default function ConfigView({
                   </label>
                 ))}
               </div>
-              <span className="field-hint">Intenta que cada una libre sábado y domingo juntos y que el fin de semana de trabajo vaya rotando, sin descuadrar las horas.</span>
+              <span className="field-hint">Los fines de semana y feriados siempre se reparten por igual entre todas. Esta opción además intenta que cada una libre sábado y domingo juntos.</span>
             </fieldset>
           </div>
         </section>

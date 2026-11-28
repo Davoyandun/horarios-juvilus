@@ -33,6 +33,16 @@ let SHIFT_INDEX = new Map(); // objeto turno → índice
 let OVERRIDE_BLOCKS = new Map();
 let OVERRIDE_NEED = new Map();
 let SHIFTS_REF = [];
+// Feriados (índices de día): cuentan como "días de descanso" igual que el
+// sábado y el domingo para repartir con equidad quién trabaja esos días.
+let HOLIDAYS = new Set();
+
+// Pesos de la equidad de fines de semana y feriados (siempre activa)
+export const WEEKEND_EQUITY = { days: 120, satSun: 30, freeWeekends: 30, priorityUnit: 1, types: 10 };
+
+function isRestDay(day) {
+  return isWeekendDay(day) || HOLIDAYS.has(day);
+}
 
 function needOn(day, si) {
   const o = OVERRIDE_NEED.get(`${day}:${si}`);
@@ -193,6 +203,24 @@ function calcScore(workers, shifts, weeks, schedule, totalDays, weekendWeight = 
   const n = workers.length;
   const numTypes = shifts.length;
 
+  // Tabla "quién trabaja qué día" (se arma una vez; mucho más rápido que
+  // buscar en el horario para cada tutora y cada día)
+  let works = null;
+  if (schedule && totalDays) {
+    works = new Uint8Array(totalDays * n);
+    for (let d = 0; d < totalDays; d++) {
+      const day = schedule[d];
+      for (let s = 0; s < day.length; s++) {
+        const occ = day[s];
+        for (let k = 0; k < occ.length; k++) {
+          const id = occ[k];
+          if (id >= 0 && id < n) works[d * n + id] = 1;
+        }
+      }
+    }
+  }
+  const worksOn = (d, id) => works[d * n + id] === 1;
+
   // Varianza de horas totales
   const avgHours = workers.reduce((s, w) => s + w.totalHours, 0) / n;
   const hourVariance = workers.reduce((s, w) => s + (w.totalHours - avgHours) ** 2, 0) / n;
@@ -225,23 +253,23 @@ function calcScore(workers, shifts, weeks, schedule, totalDays, weekendWeight = 
       let prevPrev = null;
       let runLen = 0;
       for (let d = 0; d < totalDays; d++) {
-        const works = schedule[d].some((s) => s.includes(w.id));
-        if (prev !== null && prev !== works) transitions++;
+        const isWorking = worksOn(d, w.id);
+        if (prev !== null && prev !== isWorking) transitions++;
         // Detectar libre aislado: ayer trabajó, hoy libre, mañana trabaja
         if (prev === false && prevPrev === true) {
           // ayer fue el libre, antes trabajó; si hoy vuelve a trabajar → aislado
-          if (works === true) isolated++;
+          if (isWorking === true) isolated++;
         }
         // Rachas largas de trabajo: la fatiga crece de forma no lineal a
         // partir del 5to dia seguido (criterio de salud laboral)
-        if (works) {
+        if (isWorking) {
           runLen++;
         } else {
           if (runLen > 5) overworkPenalty += (runLen - 5) ** 2;
           runLen = 0;
         }
         prevPrev = prev;
-        prev = works;
+        prev = isWorking;
       }
       if (runLen > 5) overworkPenalty += (runLen - 5) ** 2;
       fragPenalty += transitions + isolated * 3;
@@ -252,6 +280,45 @@ function calcScore(workers, shifts, weeks, schedule, totalDays, weekendWeight = 
   // penalización. Concentrar el trabajo de finde en pocas personas por semana
   // maximiza los findes completamente libres (sáb+dom seguidos); la varianza
   // reparte equitativamente a quién le toca trabajar el finde.
+  // Equidad de fines de semana y feriados: que todas trabajen una cantidad
+  // parecida de esos días, de sábados y de domingos, y tengan una cantidad
+  // parecida de fines de semana completos libres. Siempre activa.
+  let weekendEquity = 0;
+  if (schedule) {
+    const variance = (arr) => {
+      const avg = arr.reduce((a, b) => a + b, 0) / arr.length;
+      return arr.reduce((acc, x) => acc + (x - avg) ** 2, 0) / arr.length;
+    };
+    const restDays = new Array(n).fill(0);
+    const sats = new Array(n).fill(0);
+    const suns = new Array(n).fill(0);
+    for (let d = 0; d < totalDays; d++) {
+      if (!isRestDay(d)) continue;
+      const wd = dow(d);
+      for (let i = 0; i < n; i++) {
+        if (worksOn(d, workers[i].id)) {
+          restDays[i]++;
+          if (wd === 5) sats[i]++;
+          if (wd === 6) suns[i]++;
+        }
+      }
+    }
+    const ruinedEq = new Array(n).fill(0);
+    for (let wk = 0; wk < weeks; wk++) {
+      const sat = weekStartDay(wk) + 5;
+      const sun = sat + 1;
+      for (let i = 0; i < n; i++) {
+        const id = workers[i].id;
+        const wSat = sat >= 0 && sat < totalDays && worksOn(sat, id);
+        const wSun = sun >= 0 && sun < totalDays && worksOn(sun, id);
+        if (wSat || wSun) ruinedEq[i]++;
+      }
+    }
+    weekendEquity = variance(restDays) * WEEKEND_EQUITY.days
+      + (variance(sats) + variance(suns)) * WEEKEND_EQUITY.satSun
+      + variance(ruinedEq) * WEEKEND_EQUITY.freeWeekends;
+  }
+
   let weekendPenalty = 0;
   if (weekendWeight > 0 && schedule) {
     const n2 = workers.length;
@@ -261,23 +328,24 @@ function calcScore(workers, shifts, weeks, schedule, totalDays, weekendWeight = 
       const sun = sat + 1;
       for (let i = 0; i < n2; i++) {
         const id = workers[i].id;
-        const wSat = sat >= 0 && sat < totalDays && schedule[sat].some((s) => s.includes(id));
-        const wSun = sun >= 0 && sun < totalDays && schedule[sun].some((s) => s.includes(id));
+        const wSat = sat >= 0 && sat < totalDays && worksOn(sat, id);
+        const wSun = sun >= 0 && sun < totalDays && worksOn(sun, id);
         if (wSat || wSun) ruined[i]++;
       }
     }
     const ruinedTotal = ruined.reduce((a, b) => a + b, 0);
     const avgR = ruinedTotal / n2;
     const ruinedVar = ruined.reduce((s, r) => s + (r - avgR) ** 2, 0) / n2;
-    weekendPenalty = ruinedTotal * 3 + ruinedVar * 6;
+    void ruinedVar; // la equidad ya la mide weekendEquity
+    weekendPenalty = ruinedTotal * WEEKEND_EQUITY.priorityUnit;
   }
 
   // Horas (totales y semanales) principal; tipos secundarios; fragmentación
   // como preferencia suave para agrupar libres; rachas largas penalizadas
   // por salud; finde libre segun prioridad elegida (nunca por encima de la
   // equidad de horas).
-  return hourVariance * 20 + weekVariance * 5 + typeVariance * 10 + fragPenalty * 2
-    + overworkPenalty * 4 + weekendPenalty * weekendWeight;
+  return hourVariance * 20 + weekVariance * 5 + typeVariance * WEEKEND_EQUITY.types + fragPenalty * 2
+    + overworkPenalty * 4 + weekendPenalty * weekendWeight + weekendEquity;
 }
 
 // ─── Fase 1: Asignacion greedy ───────────────────────────────────
@@ -388,7 +456,12 @@ function greedyAssign(config) {
         if (imbA !== imbB) return imbB - imbA;
 
         // 6. Rotacion determinista
-        return ((a.id + day) % numWorkers) - ((b.id + day) % numWorkers);
+        // Desempate según el intento: cada intento prueba un orden distinto
+        const seed = config.seed || 0;
+        const rank = (id) => (Math.imul(id + 1, 2654435761) ^ Math.imul(seed + 1, 40503) ^ Math.imul(day + 1, 69069)) >>> 0;
+        return seed === 0
+          ? ((a.id + day) % numWorkers) - ((b.id + day) % numWorkers)
+          : rank(a.id) - rank(b.id);
       });
 
       const winner = candidates[0];
@@ -709,7 +782,8 @@ function rebalanceHours(state, config) {
 
 function improveWeekends(state, config) {
   const { shifts, weeks, minRestHours, maxWeeklyHours, weekendPriority = 0, maxConsecutiveDays = 0 } = config;
-  if (!weekendPriority) return 0;
+  // Siempre corre: además de liberar fines de semana, reparte con equidad
+  // quién los trabaja (el puntaje decide si un intercambio conviene).
   const { schedule, workers, shiftEnds, shiftHrsByDay } = state;
   const { totalDays } = config;
   const numTypes = shifts.length;
@@ -724,7 +798,7 @@ function improveWeekends(state, config) {
     passes++;
 
     for (let dW = 0; dW < totalDays; dW++) {
-      if (!isWeekendDay(dW)) continue; // origen: solo sabado/domingo
+      if (!isRestDay(dW)) continue; // origen: sábado, domingo o feriado
 
       for (let siW = 0; siW < numTypes; siW++) {
         const occW = schedule[dW][siW];
@@ -737,8 +811,12 @@ function improveWeekends(state, config) {
           const wkW = weekOf(dW);
           let done = false;
 
-          for (let dD = 0; dD < totalDays && !done; dD++) {
-            if (isWeekendDay(dD)) continue; // destino: solo entre semana
+          // Destino: cualquier otro día cercano (también otro finde). Basta con
+          // ±3 semanas; mirar todo el periodo es lento y no mejora el reparto.
+          const dFrom = Math.max(0, dW - 21);
+          const dTo = Math.min(totalDays, dW + 22);
+          for (let dD = dFrom; dD < dTo && !done; dD++) {
+            if (dD === dW) continue;
             if (schedule[dD].some((s) => s.includes(aId))) continue; // A libre alli
 
             for (let siD = 0; siD < numTypes && !done; siD++) {
@@ -828,6 +906,218 @@ function improveWeekends(state, config) {
 // descanso/tope. Aqui se rellenan: primero con alguien libre que cumpla
 // todo; si nadie puede, se intenta DESBLOQUEAR a un trabajador recolocando
 // el turno suyo que choca (por descanso o tope) en otro companero.
+
+// ─── Fase 2c: equilibrar tipos de turno ─────────────────────────
+// Si una tutora tiene muchos más turnos de un tipo que otra, intercambian
+// turnos en dos días "del mismo tipo" (dos días normales, dos sábados, dos
+// domingos o dos feriados): así cambian los tipos sin mover horas ni la
+// equidad de fines de semana. Solo se acepta si cumple todas las reglas.
+
+function dayClass(day) {
+  if (HOLIDAYS.has(day)) return 'feriado';
+  const wd = dow(day);
+  return wd === 5 ? 'sab' : wd === 6 ? 'dom' : 'normal';
+}
+
+function balanceTypes(state, config) {
+  const { shifts, minRestHours, maxWeeklyHours, maxConsecutiveDays = 0, totalDays } = config;
+  const { schedule, workers, shiftEnds, shiftHrsByDay } = state;
+  const numTypes = shifts.length;
+  if (numTypes < 2) return 0;
+  let moves = 0;
+
+  for (let attempt = 0; attempt < 60; attempt++) {
+    // Tipo con más diferencia entre tutoras
+    let si = -1;
+    let worst = 1;
+    for (let t = 0; t < numTypes; t++) {
+      const c = workers.map((w) => w.shiftTypeCounts[t]);
+      const sp = Math.max(...c) - Math.min(...c);
+      if (sp > worst) { worst = sp; si = t; }
+    }
+    if (si < 0) break; // todas a 1 o menos de diferencia
+
+    const sorted = [...workers].sort((a, b) => b.shiftTypeCounts[si] - a.shiftTypeCounts[si]);
+    let moved = false;
+
+    for (let hiIdx = 0; hiIdx < sorted.length && !moved; hiIdx++) {
+      const hi = sorted[hiIdx];
+      for (let loIdx = sorted.length - 1; loIdx > hiIdx && !moved; loIdx--) {
+        const lo = sorted[loIdx];
+        if (hi.shiftTypeCounts[si] - lo.shiftTypeCounts[si] < 2) continue;
+
+        for (let x = 0; x < totalDays && !moved; x++) {
+          const kx = schedule[x][si].indexOf(hi.id);
+          if (kx === -1 || isLocked(x, si, hi.id)) continue;
+          if (schedule[x].some((occ) => occ.includes(lo.id))) continue;
+
+          for (let y = 0; y < totalDays && !moved; y++) {
+            if (y === x || dayClass(y) !== dayClass(x)) continue;
+            if (schedule[y].some((occ) => occ.includes(hi.id))) continue;
+            for (let sj = 0; sj < numTypes && !moved; sj++) {
+              if (sj === si) continue;
+              const ky = schedule[y][sj].indexOf(lo.id);
+              if (ky === -1 || isLocked(y, sj, lo.id)) continue;
+              const hx = shiftHrsByDay[x][si];
+              const hy = shiftHrsByDay[y][sj];
+              if (Math.abs(hx - hy) > 1e-9) continue; // sin mover horas
+
+              schedule[x][si][kx] = -1;
+              schedule[y][sj][ky] = -1;
+              const wkX = weekOf(x);
+              const wkY = weekOf(y);
+              const capOk = wkX === wkY || (
+                (lo.weeklyHours[wkX] || 0) + hx <= maxWeeklyHours + 1e-9 &&
+                (hi.weeklyHours[wkY] || 0) + hy <= maxWeeklyHours + 1e-9);
+              if (capOk &&
+                  canAssign(lo.id, x, si, schedule, shifts, shiftEnds, minRestHours, totalDays, maxConsecutiveDays) &&
+                  canAssign(hi.id, y, sj, schedule, shifts, shiftEnds, minRestHours, totalDays, maxConsecutiveDays)) {
+                // ¿Sigue bien con los dos puestos? (descanso entre los nuevos)
+                schedule[x][si][kx] = lo.id;
+                schedule[y][sj][ky] = hi.id;
+                hi.shiftTypeCounts[si]--; hi.shiftTypeCounts[sj]++;
+                lo.shiftTypeCounts[si]++; lo.shiftTypeCounts[sj]--;
+                if (wkX !== wkY) {
+                  hi.weeklyHours[wkX] -= hx; hi.weeklyHours[wkY] = (hi.weeklyHours[wkY] || 0) + hy;
+                  lo.weeklyHours[wkY] -= hy; lo.weeklyHours[wkX] = (lo.weeklyHours[wkX] || 0) + hx;
+                }
+                moves++;
+                moved = true;
+              } else {
+                schedule[x][si][kx] = hi.id;
+                schedule[y][sj][ky] = lo.id;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (!moved) break;
+  }
+  return moves;
+}
+
+// ─── Fase 2d: equilibrar sábados, domingos y feriados ───────────
+// La que más sábados (o domingos, o feriados) trabaja le pasa uno a la que
+// menos, y a cambio toma un turno de ella en otro día cercano. Se acepta
+// solo si la equidad total (días de descanso, sábados, domingos, tipos de
+// turno y horas) mejora y se cumplen todas las reglas.
+
+function balanceRestDays(state, config) {
+  const { shifts, minRestHours, maxWeeklyHours, maxConsecutiveDays = 0, totalDays } = config;
+  const { schedule, workers, shiftEnds, shiftHrsByDay } = state;
+  const n = workers.length;
+  const numTypes = shifts.length;
+  const CLASSES = ['sab', 'dom', 'feriado'];
+
+  const counts = () => {
+    const c = { rest: new Array(n).fill(0), sab: new Array(n).fill(0), dom: new Array(n).fill(0), feriado: new Array(n).fill(0) };
+    for (let d = 0; d < totalDays; d++) {
+      const cls = dayClass(d);
+      if (cls === 'normal') continue;
+      for (const occ of schedule[d]) for (const id of occ) {
+        if (id < 0) continue;
+        c[cls][id]++;
+        c.rest[id]++;
+      }
+    }
+    return c;
+  };
+  const spread = (a) => Math.max(...a) - Math.min(...a);
+  const cost = () => {
+    const c = counts();
+    let types = 0;
+    for (let t = 0; t < numTypes; t++) types = Math.max(types, spread(workers.map((w) => w.shiftTypeCounts[t])));
+    return spread(workers.map((w) => w.totalHours)) * 100 + spread(c.rest) * 60
+      + (spread(c.sab) + spread(c.dom) + spread(c.feriado)) * 40 + types * 45;
+  };
+
+  let moves = 0;
+  let current = cost();
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const c = counts();
+    let target = null;
+    for (const cls of CLASSES) {
+      const sp = spread(c[cls]);
+      if (sp >= 2 && (!target || sp > target.sp)) target = { cls, sp };
+    }
+    if (!target) break;
+    const arr = c[target.cls];
+    const hiIds = workers.map((w) => w.id).sort((a, b) => arr[b] - arr[a]);
+    let moved = false;
+
+    for (const hiId of hiIds) {
+      if (moved || arr[hiId] < Math.max(...arr)) break;
+      for (const loId of [...hiIds].reverse()) {
+        if (moved || arr[loId] > Math.min(...arr)) break;
+        const hi = workers[hiId];
+        const lo = workers[loId];
+        for (let x = 0; x < totalDays && !moved; x++) {
+          if (dayClass(x) !== target.cls) continue;
+          if (schedule[x].some((occ) => occ.includes(loId))) continue;
+          for (let si = 0; si < numTypes && !moved; si++) {
+            const kx = schedule[x][si].indexOf(hiId);
+            if (kx === -1 || isLocked(x, si, hiId)) continue;
+            const yFrom = Math.max(0, x - 28);
+            const yTo = Math.min(totalDays, x + 29);
+            for (let y = yFrom; y < yTo && !moved; y++) {
+              if (y === x || dayClass(y) === target.cls) continue;
+              if (schedule[y].some((occ) => occ.includes(hiId))) continue;
+              for (let sj = 0; sj < numTypes && !moved; sj++) {
+                const ky = schedule[y][sj].indexOf(loId);
+                if (ky === -1 || isLocked(y, sj, loId)) continue;
+                const hx = shiftHrsByDay[x][si];
+                const hy = shiftHrsByDay[y][sj];
+                const wkX = weekOf(x);
+                const wkY = weekOf(y);
+                const hiX = (hi.weeklyHours[wkX] || 0) - hx + (wkX === wkY ? hy : 0);
+                const hiY = wkX === wkY ? hiX : (hi.weeklyHours[wkY] || 0) + hy;
+                const loX = (lo.weeklyHours[wkX] || 0) + hx - (wkX === wkY ? hy : 0);
+                const loY = wkX === wkY ? loX : (lo.weeklyHours[wkY] || 0) - hy;
+                if (hiY > maxWeeklyHours + 1e-9 || loX > maxWeeklyHours + 1e-9) continue;
+
+                schedule[x][si][kx] = -1;
+                schedule[y][sj][ky] = -1;
+                const ok = canAssign(loId, x, si, schedule, shifts, shiftEnds, minRestHours, totalDays, maxConsecutiveDays) &&
+                  canAssign(hiId, y, sj, schedule, shifts, shiftEnds, minRestHours, totalDays, maxConsecutiveDays);
+                if (!ok) {
+                  schedule[x][si][kx] = hiId;
+                  schedule[y][sj][ky] = loId;
+                  continue;
+                }
+                // Aplicar y medir
+                schedule[x][si][kx] = loId;
+                schedule[y][sj][ky] = hiId;
+                const save = [hi.totalHours, lo.totalHours, hi.weeklyHours[wkX], hi.weeklyHours[wkY], lo.weeklyHours[wkX], lo.weeklyHours[wkY]];
+                hi.totalHours += hy - hx; lo.totalHours += hx - hy;
+                hi.weeklyHours[wkX] = hiX; hi.weeklyHours[wkY] = hiY;
+                lo.weeklyHours[wkX] = loX; lo.weeklyHours[wkY] = loY;
+                hi.shiftTypeCounts[si]--; hi.shiftTypeCounts[sj]++;
+                lo.shiftTypeCounts[si]++; lo.shiftTypeCounts[sj]--;
+                const next = cost();
+                if (next < current - 1e-9) {
+                  current = next;
+                  moves++;
+                  moved = true;
+                } else {
+                  schedule[x][si][kx] = hiId;
+                  schedule[y][sj][ky] = loId;
+                  [hi.totalHours, lo.totalHours] = save;
+                  hi.weeklyHours[wkX] = save[2]; hi.weeklyHours[wkY] = save[3];
+                  lo.weeklyHours[wkX] = save[4]; lo.weeklyHours[wkY] = save[5];
+                  hi.shiftTypeCounts[si]++; hi.shiftTypeCounts[sj]--;
+                  lo.shiftTypeCounts[si]--; lo.shiftTypeCounts[sj]++;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    if (!moved) break;
+  }
+  return moves;
+}
 
 function fillGaps(state, config) {
   const { shifts, weeks, minRestHours, maxWeeklyHours, maxConsecutiveDays = 0 } = config;
@@ -994,7 +1284,7 @@ function fillGaps(state, config) {
 
 // ─── Entrada principal ───────────────────────────────────────────
 
-export function generateSchedule(config) {
+function generateOnce(config) {
   const {
     workerNames: rawNames,
     shifts: rawShifts,
@@ -1010,6 +1300,7 @@ export function generateSchedule(config) {
     unavailable = [], // [{ day, worker }] días en que alguien no puede trabajar
     dayOverrides = [], // [{ day, shift, blocks?, need? }] turnos distintos ciertos días
     events = [], // [{ day, name, blocks }] actividades para todas (ej. celebración)
+    holidayDays = [], // [day] feriados: se reparten con equidad como los fines de semana
   } = config;
 
   // Saneamiento de entrada: nunca confiar en lo que llega del formulario
@@ -1037,6 +1328,7 @@ export function generateSchedule(config) {
 
   CAL_START = ((Math.round(Number(startWeekday) || 0) % 7) + 7) % 7;
   SHIFTS_REF = shifts;
+  HOLIDAYS = new Set(holidayDays.filter((d) => Number.isInteger(d) && d >= 0 && d < totalDays));
   SHIFT_INDEX = new Map(shifts.map((s, i) => [s, i]));
   OVERRIDE_BLOCKS = new Map();
   OVERRIDE_NEED = new Map();
@@ -1091,10 +1383,19 @@ export function generateSchedule(config) {
     const sw = optimizeSwaps(state, fullConfig);
     passes += sw.passes;
     const wkSwaps = improveWeekends(state, fullConfig);
+    balanceTypes(state, fullConfig);
+    balanceRestDays(state, fullConfig);
     const filled = fillGaps(state, fullConfig);
     const r = rebalanceHours(state, fullConfig);
     rebalances += r;
     if (r === 0 && filled === 0 && wkSwaps === 0) break; // estable
+  }
+  // Pasada final: el rebalanceo de horas puede descuadrar los fines de
+  // semana o los tipos de turno; se vuelven a emparejar sin tocar horas.
+  for (let k = 0; k < 3; k++) {
+    const a = balanceRestDays(state, fullConfig);
+    const b = balanceTypes(state, fullConfig);
+    if (a === 0 && b === 0) break;
   }
 
   const { schedule, workers } = state;
@@ -1259,12 +1560,15 @@ export function generateSchedule(config) {
     needByDay: Array.from({ length: totalDays }, (_, d) => shifts.map((_, si) => needOn(d, si))),
     events: evs,
     eventIssues,
+    holidayDays: [...HOLIDAYS].sort((a, b) => a - b),
     locked: [...LOCKED].map((k) => { const [day, shift, worker] = k.split(':').map(Number); return { day, shift, worker }; }),
     unavailable: [...UNAVAILABLE].map((k) => { const [worker, day] = k.split(':').map(Number); return { day, worker }; }),
     targetTotalHours: Math.round(totalPeriodHours / workerNames.length * 10) / 10,
     optimizationPasses: passes,
     rebalances,
   };
+
+  result.fairness = fairnessOf(result);
 
   // Dejar el estado del módulo limpio para la siguiente llamada
   CAL_START = 0;
@@ -1274,5 +1578,73 @@ export function generateSchedule(config) {
   OVERRIDE_BLOCKS = new Map();
   OVERRIDE_NEED = new Map();
   SHIFTS_REF = [];
+  HOLIDAYS = new Set();
   return result;
+}
+
+// ─── Equidad del resultado ───────────────────────────────────────
+// Diferencias (máximo − mínimo) entre tutoras. Se calcula con el estado del
+// módulo todavía cargado (feriados, calendario).
+function fairnessOf(result) {
+  const { schedule, stats, totalDays, shifts } = result;
+  const n = stats.length;
+  const spread = (arr) => (arr.length ? Math.max(...arr) - Math.min(...arr) : 0);
+  const rest = new Array(n).fill(0);
+  const sat = new Array(n).fill(0);
+  const sun = new Array(n).fill(0);
+  for (let d = 0; d < totalDays; d++) {
+    if (!isRestDay(d)) continue;
+    for (let w = 0; w < n; w++) {
+      if (schedule[d].some((occ) => occ.includes(w))) {
+        rest[w]++;
+        if (dow(d) === 5) sat[w]++;
+        if (dow(d) === 6) sun[w]++;
+      }
+    }
+  }
+  let typeSpread = 0;
+  for (let si = 0; si < shifts.length; si++) typeSpread = Math.max(typeSpread, spread(stats.map((s) => s.shiftCountsByIndex[si])));
+  return {
+    missing: result.gaps.reduce((a, g) => a + g.missing, 0),
+    hours: Math.round(spread(stats.map((s) => s.totalHours)) * 10) / 10,
+    restDays: spread(rest),
+    saturdays: spread(sat),
+    sundays: spread(sun),
+    freeWeekends: spread(stats.map((s) => s.freeWeekends)),
+    freeWeekendsTotal: stats.reduce((a, s) => a + s.freeWeekends, 0),
+    shiftTypes: typeSpread,
+    restDaysByWorker: rest,
+  };
+}
+
+// Menor es mejor. Primero cobertura, después horas, después fines de
+// semana/feriados, después tipos de turno.
+function fairnessCost(f, weekendPriority) {
+  return f.missing * 1e6 + f.hours * 100 + f.restDays * 60 + (f.saturdays + f.sundays) * 40
+    + f.freeWeekends * 30 + f.shiftTypes * 45 - f.freeWeekendsTotal * weekendPriority;
+}
+
+// Entrada principal: prueba varios puntos de partida y se queda con el
+// horario más equitativo. La cantidad de intentos depende del tamaño para
+// que no tarde demasiado.
+export function generateSchedule(config) {
+  const days = Number(config.totalDays) || (Number(config.weeks) || 1) * 7;
+  const size = days * (config.workerNames?.length || 1);
+  const tries = config.tries ?? (size <= 250 ? 8 : size <= 600 ? 4 : size <= 1000 ? 2 : 1);
+  let best = null;
+  let bestCost = Infinity;
+  const wp = config.weekendPriority || 0;
+  for (let seed = 0; seed < tries; seed++) {
+    // La equidad va primero: la mitad de los intentos no busca concentrar
+    // fines de semana libres; si así sale más parejo, gana ese.
+    const usePriority = wp > 0 && seed % 2 === 0;
+    const r = generateOnce({ ...config, seed, weekendPriority: usePriority ? wp : 0 });
+    const cost = fairnessCost(r.fairness, wp);
+    if (cost < bestCost - 1e-9) {
+      best = r;
+      bestCost = cost;
+    }
+  }
+  best.tries = tries;
+  return best;
 }

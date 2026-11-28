@@ -134,6 +134,7 @@ function generatorInput(st, period) {
       .map((x) => ({ day: dayIndexOf(x.date, period.start, period.totalDays), worker: x.worker })),
     dayOverrides: special.dayOverrides,
     events: special.events,
+    holidayDays: special.holidayDays,
     minRestHours: st.minRestHours,
     targetWeeklyHours: st.targetWeeklyHours,
     maxWeeklyHours: st.maxWeeklyHours,

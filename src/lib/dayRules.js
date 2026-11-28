@@ -133,7 +133,8 @@ export function resolveDayRules(rules, period, shiftCount, shifts = null) {
   const overrides = new Map(); // "day:shift" → { blocks?, need? }
   const events = [];
   const labels = new Map(); // day → [texto]
-  if (!rules || period.error) return { dayOverrides: [], events: [], labels };
+  const holidayDays = new Set();
+  if (!rules || period.error) return { dayOverrides: [], events: [], labels, holidayDays: [] };
 
   const ordered = [
     ...rules.filter((r) => r.when.type === 'weekdays'),
@@ -150,6 +151,7 @@ export function resolveDayRules(rules, period, shiftCount, shifts = null) {
     }
     if (r.kind === 'day') {
       for (const day of days) {
+        holidayDays.add(day);
         if (shifts) {
           const iso = toISODate(addDays(period.start, day));
           const holiday = r.when.names?.[iso];
@@ -179,7 +181,7 @@ export function resolveDayRules(rules, period, shiftCount, shifts = null) {
     const [day, shift] = k.split(':').map(Number);
     return { day, shift, ...v };
   });
-  return { dayOverrides, events, labels };
+  return { dayOverrides, events, labels, holidayDays: [...holidayDays].sort((a, b) => a - b) };
 }
 
 function pushLabel(map, day, text) {
