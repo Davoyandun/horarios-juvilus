@@ -53,7 +53,23 @@ export function blockDuration(start, end) {
   return 24 - start + end;
 }
 
+// Modo de horario de un turno: igual todos los días, distinto el fin de
+// semana, o distinto cada día de la semana.
+export function scheduleMode(shift) {
+  if (Array.isArray(shift.weekly) && shift.weekly.length === 7) return 'weekly';
+  if (shift.weekendBlocks && shift.weekendBlocks.length) return 'weekend';
+  return 'same';
+}
+
+export function needForDay(shift, dayInWeek) {
+  const d = shift.weekly?.[dayInWeek];
+  if (d && Number.isFinite(d.need)) return d.need;
+  return shift.workersNeeded;
+}
+
 export function blocksForDay(shift, dayInWeek) {
+  const w = shift.weekly?.[dayInWeek];
+  if (w && w.blocks && w.blocks.length) return w.blocks;
   if (dayInWeek >= 5 && shift.weekendBlocks && shift.weekendBlocks.length > 0) {
     return shift.weekendBlocks;
   }
@@ -132,4 +148,24 @@ export const formatFullDate = (d) => fullFmt.format(d);
 export function formatRange(from, to) {
   if (from.getFullYear() !== to.getFullYear()) return `${formatFullDate(from)} al ${formatFullDate(to)}`;
   return `${formatLongDate(from)} al ${formatFullDate(to)}`;
+}
+
+// Resumen de un turno por días: agrupa días seguidos con el mismo horario y
+// personas. Ej.: "Lun a Jue 14:00–07:00 (17 h); Vie 14:00–20:00 (6 h)".
+export function weekSummary(shift) {
+  const parts = [];
+  let i = 0;
+  while (i < 7) {
+    const key = (d) => `${blocksLabel(blocksForDay(shift, d))}|${needForDay(shift, d)}`;
+    let j = i;
+    while (j + 1 < 7 && key(j + 1) === key(i)) j++;
+    const days = i === j ? DAY_NAMES[i] : `${DAY_NAMES[i]} a ${DAY_NAMES[j]}`;
+    const need = needForDay(shift, i);
+    const blocks = blocksForDay(shift, i);
+    parts.push(need === 0
+      ? `${days} no se cubre`
+      : `${days} ${blocksLabel(blocks)} (${formatDuration(hoursOf(blocks))}${need !== shift.workersNeeded || scheduleMode(shift) === 'weekly' ? `, ${need} ${need === 1 ? 'persona' : 'personas'}` : ''})`);
+    i = j + 1;
+  }
+  return parts.join('; ');
 }

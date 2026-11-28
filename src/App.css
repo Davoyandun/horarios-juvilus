@@ -2037,3 +2037,166 @@ select:focus {
     font-size: 8pt;
   }
 }
+
+.blocks-span {
+  margin: -2px 0 10px;
+  color: var(--ink-3);
+  font-size: 0.875rem;
+}
+
+.shift-modes {
+  margin-bottom: 14px;
+}
+
+.week-days {
+  display: grid;
+  gap: 6px;
+  border-top: 1px dashed var(--line);
+  padding-top: 12px;
+}
+
+.week-day {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+}
+
+.week-day.is-open {
+  border-color: var(--line-strong);
+}
+
+.week-day-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px 4px 4px;
+}
+
+.week-day-toggle {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  min-width: 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.week-day-toggle:hover {
+  background: var(--surface-2);
+}
+
+.week-day-name {
+  font-weight: 700;
+  width: 3ch;
+  flex: none;
+}
+
+.week-day-hours {
+  color: var(--ink-2);
+  font-size: 0.9375rem;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.week-day.is-off .week-day-hours {
+  color: var(--ink-3);
+  font-style: italic;
+}
+
+.week-day .stepper-btn {
+  width: 34px;
+  height: 34px;
+}
+
+.week-day-body {
+  padding: 4px 12px 12px;
+}
+
+.day-shifts {
+  display: grid;
+  gap: 10px;
+}
+
+.day-shift {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  padding: 10px 12px;
+}
+
+.day-shift.is-off {
+  background: var(--surface-2);
+}
+
+.day-shift-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+}
+
+.day-shift .blocks {
+  margin-top: 10px;
+}
+
+.date-list ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.date-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 12px;
+  border-radius: 20px;
+  background: var(--surface-2);
+  font-size: 0.9375rem;
+}
+
+.date-list-add {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  max-width: 420px;
+}
+
+.date-list-add input {
+  flex: 1;
+  min-width: 160px;
+}
+
+.day-rule.kind-day::before {
+  background: repeating-linear-gradient(180deg, #E0A93B 0 6px, transparent 6px 10px);
+}
+
+@media (max-width: 640px) {
+  .shift-modes .segment {
+    flex: 1 1 100%;
+  }
+
+  .shift-modes {
+    flex-wrap: wrap;
+  }
+}
+
+.day-rule-body .field {
+  max-width: 640px;
+}
+
+.segmented {
+  flex-wrap: wrap;
+}
+
+.segment span {
+  white-space: nowrap;
+}

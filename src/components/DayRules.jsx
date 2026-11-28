@@ -1,15 +1,20 @@
 import BlockList from './BlockList';
 import { Stepper, CloseIcon, PlusIcon } from './ui';
 import { toDecimal, toISODate, parseISODate } from '../lib/format';
+import { useState } from 'react';
 import {
-  WEEKDAYS, newShiftRule, newEventRule, describeWhen, describeRule,
+  WEEKDAYS, newShiftRule, newEventRule, newDayRule, describeWhen, describeRule,
 } from '../lib/dayRules';
+import { holidaysInPeriod } from '../lib/holidays';
 
 const WHEN_TYPES = [
   { id: 'date', label: 'Una fecha' },
-  { id: 'range', label: 'Varias fechas' },
+  { id: 'range', label: 'Del… al…' },
+  { id: 'list', label: 'Fechas sueltas' },
   { id: 'weekdays', label: 'Días de la semana' },
 ];
+
+const chipDate = new Intl.DateTimeFormat('es', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
 
 export default function DayRules({ rules, shifts, period, onChange }) {
   const startISO = period.error ? toISODate(new Date()) : toISODate(period.start);
@@ -17,6 +22,19 @@ export default function DayRules({ rules, shifts, period, onChange }) {
   const setRule = (id, patch) => onChange(rules.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   const setWhen = (r, patch) => setRule(r.id, { when: { ...r.when, ...patch } });
   const remove = (id) => onChange(rules.filter((r) => r.id !== id));
+  const holidays = holidaysInPeriod(period);
+  const [notice, setNotice] = useState('');
+
+  function addHolidays() {
+    const taken = new Set(rules.filter((r) => r.kind === 'day' && r.when.type === 'list').flatMap((r) => r.when.dates || []));
+    const fresh = holidays.filter((h) => !taken.has(h.date));
+    if (!fresh.length) {
+      setNotice(holidays.length ? 'Los feriados de este periodo ya están agregados.' : 'No hay feriados nacionales en este periodo.');
+      return;
+    }
+    onChange([...rules, newDayRule(startISO, shifts, fresh, 'Feriados')]);
+    setNotice(`${fresh.length === 1 ? 'Agregado 1 feriado' : `Agregados ${fresh.length} feriados`}: ${fresh.map((h) => h.name).join(', ')}. Revisa si este año alguno se trasladó y ajusta su horario abajo.`);
+  }
 
   const blockHandlers = (r) => ({
     onBlock: (bi, field, timeStr) => {
@@ -67,7 +85,9 @@ export default function DayRules({ rules, shifts, period, onChange }) {
               </div>
             </div>
 
-            {r.when.type === 'weekdays' ? (
+            {r.when.type === 'list' ? (
+              <DateList when={r.when} onChange={(patch) => setWhen(r, patch)} />
+            ) : r.when.type === 'weekdays' ? (
               <div className="weekday-chips" role="group" aria-label="Días de la semana">
                 {WEEKDAYS.map((d, di) => {
                   const on = r.when.weekdays.includes(di);
@@ -103,7 +123,47 @@ export default function DayRules({ rules, shifts, period, onChange }) {
               </div>
             )}
 
-            {r.kind === 'event' ? (
+            {r.kind === 'day' ? (
+              <>
+                <label className="field">
+                  <span className="field-label">Nombre</span>
+                  <input type="text" value={r.name} placeholder="Feriado"
+                    onChange={(e) => setRule(r.id, { name: e.target.value })} />
+                </label>
+                <p className="field-hint">Esos días cada turno usa solo lo que pongas aquí. Para que ese día haya una sola tutora, deja un turno con 1 persona y ponle el horario completo (puede terminar al día siguiente, por ejemplo de 07:00 a 07:00).</p>
+                <div className="day-shifts">
+                  {shifts.map((s, si) => {
+                    const x = r.shifts[si] || { on: false, blocks: s.blocks, need: s.workersNeeded };
+                    const setX = (patch) => {
+                      const next = shifts.map((sh, i) => r.shifts[i] || { on: false, blocks: sh.blocks.map((b) => ({ ...b })), need: sh.workersNeeded });
+                      next[si] = { ...x, ...patch };
+                      setRule(r.id, { shifts: next });
+                    };
+                    return (
+                      <div key={si} className={`day-shift${x.on ? '' : ' is-off'}`}>
+                        <div className="day-shift-head">
+                          <label className="switch">
+                            <input type="checkbox" checked={x.on} onChange={() => setX({ on: !x.on })} />
+                            <span className="switch-track" aria-hidden="true"><span /></span>
+                            <span><strong>{s.name}</strong> {x.on ? '' : '(no se cubre)'}</span>
+                          </label>
+                          {x.on && (
+                            <span className="inline-field">
+                              <span>Personas</span>
+                              <Stepper value={x.need} min={1} max={10} label={`personas en ${s.name}`}
+                                onChange={(v) => setX({ need: v })} />
+                            </span>
+                          )}
+                        </div>
+                        {x.on && (
+                          <BlockList title="Horario" {...blockHandlersFor(x.blocks, (blocks) => setX({ blocks }))} />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            ) : r.kind === 'event' ? (
               <>
                 <label className="field">
                   <span className="field-label">Qué es</span>
@@ -154,6 +214,12 @@ export default function DayRules({ rules, shifts, period, onChange }) {
       ))}
 
       <div className="day-rule-add">
+        <button type="button" className="btn btn-ghost" onClick={() => onChange([...rules, newDayRule(startISO, shifts)])}>
+          <PlusIcon /> Día con horario propio
+        </button>
+        <button type="button" className="btn btn-ghost" onClick={addHolidays} disabled={!!period.error}>
+          <PlusIcon /> Feriados nacionales del periodo
+        </button>
         <button type="button" className="btn btn-ghost" onClick={() => onChange([...rules, newShiftRule(startISO, shifts)])}>
           <PlusIcon /> Cambiar un turno ciertos días
         </button>
@@ -161,9 +227,57 @@ export default function DayRules({ rules, shifts, period, onChange }) {
           <PlusIcon /> Actividad para todas
         </button>
       </div>
+      {notice && <p className="field-hint" role="status">{notice}</p>}
       {rules.length > 1 && (
         <p className="field-hint">Si dos reglas tocan el mismo día y turno, una fecha concreta manda sobre los días de la semana; entre iguales, gana la de más abajo.</p>
       )}
+    </div>
+  );
+}
+
+function blockHandlersFor(blocks, set) {
+  return {
+    blocks,
+    onBlock: (bi, field, timeStr) => {
+      const dec = toDecimal(timeStr);
+      if (dec == null) return;
+      set(blocks.map((b, j) => (j === bi ? { ...b, [field]: dec } : b)));
+    },
+    onAdd: () => {
+      const last = blocks[blocks.length - 1];
+      const start = last ? (last.end + 1) % 24 : 8;
+      set([...blocks, { start, end: (start + 2) % 24 }]);
+    },
+    onRemove: (bi) => { if (blocks.length > 1) set(blocks.filter((_, j) => j !== bi)); },
+  };
+}
+
+// Fechas sueltas: lista de chips con nombre opcional (ej. el feriado)
+function DateList({ when, onChange }) {
+  const [draft, setDraft] = useState('');
+  const all = when.dates || [];
+  const dates = [...all].sort();
+  return (
+    <div className="date-list">
+      <ul>
+        {dates.map((d) => (
+          <li key={d} className="date-chip">
+            <span>{chipDate.format(parseISODate(d))}{when.names?.[d] ? ` · ${when.names[d]}` : ''}</span>
+            <button type="button" className="icon-btn small" aria-label={`Quitar ${d}`}
+              onClick={() => onChange({ dates: all.filter((x) => x !== d) })}>
+              <CloseIcon />
+            </button>
+          </li>
+        ))}
+        {dates.length === 0 && <li className="field-hint">Todavía no hay fechas.</li>}
+      </ul>
+      <div className="date-list-add">
+        <input type="date" value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="Fecha para agregar" />
+        <button type="button" className="btn btn-ghost" disabled={!parseISODate(draft) || all.includes(draft)}
+          onClick={() => { onChange({ dates: [...all, draft] }); setDraft(''); }}>
+          <PlusIcon /> Agregar fecha
+        </button>
+      </div>
     </div>
   );
 }

@@ -84,6 +84,9 @@ function restore(saved) {
       color: typeof sh.color === 'string' ? sh.color : undefined,
       blocks: sh.blocks,
       ...(validBlocks(sh.weekendBlocks) ? { weekendBlocks: sh.weekendBlocks } : {}),
+      ...(Array.isArray(sh.weekly) && sh.weekly.length === 7 && sh.weekly.every((d) => d && validBlocks(d.blocks) && isNum(d.need))
+        ? { weekly: sh.weekly.map((d) => ({ blocks: d.blocks, need: Math.max(0, Math.round(d.need)) })) }
+        : {}),
       workersNeeded: isNum(sh.workersNeeded) ? Math.max(1, Math.round(sh.workersNeeded)) : 1,
     }));
   }

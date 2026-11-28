@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   DAY_NAMES, paletteFor, shiftCode, isDayShift, shiftHoursForDay, blocksForDay, blocksLabel,
-  formatDuration, parseISODate, addDays, formatShortDate, toISODate,
+  formatDuration, parseISODate, addDays, formatShortDate, toISODate, weekSummary,
 } from '../lib/format';
 import { ShiftIcon, PrintIcon, AlertIcon, PinIcon, CloseIcon } from './ui';
 
@@ -129,8 +129,7 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
               <span className="legend-text">
                 <strong>{s.name}</strong>
                 <span>
-                  {hasWeekend ? 'L a V ' : ''}{blocksLabel(s.blocks)} ({formatDuration(shiftHoursForDay(s, 0))})
-                  {hasWeekend && <>; S y D {blocksLabel(s.weekendBlocks)} ({formatDuration(shiftHoursForDay(s, 5))})</>}
+                  {hasWeekend || s.weekly ? weekSummary(s) : `${blocksLabel(s.blocks)} (${formatDuration(shiftHoursForDay(s, 0))})`}
                 </span>
               </span>
             </li>

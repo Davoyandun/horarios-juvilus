@@ -27,6 +27,19 @@ export function newShiftRule(startISO, shifts) {
   };
 }
 
+// Día con horario propio (feriados): define TODOS los turnos esos días.
+export function newDayRule(startISO, shifts, dates = null, name = 'Feriado') {
+  return {
+    id: newRuleId(),
+    kind: 'day',
+    name,
+    when: dates
+      ? { type: 'list', weekdays: [], date: startISO, endDate: startISO, dates: dates.map((d) => d.date), names: Object.fromEntries(dates.map((d) => [d.date, d.name])) }
+      : { type: 'date', weekdays: [], date: startISO, endDate: startISO, dates: [], names: {} },
+    shifts: shifts.map((s) => ({ on: true, blocks: s.blocks.map((b) => ({ ...b })), need: s.workersNeeded })),
+  };
+}
+
 export function newEventRule(startISO) {
   return {
     id: newRuleId(),
@@ -44,14 +57,28 @@ const okBlocks = (bs) => Array.isArray(bs) && bs.length > 0 &&
 // Valida lo guardado; descarta reglas rotas
 export function sanitizeRules(list) {
   if (!Array.isArray(list)) return [];
-  return list.filter((r) => r && (r.kind === 'shift' || r.kind === 'event') && r.when && typeof r.when === 'object')
+  return list.filter((r) => r && ['shift', 'event', 'day'].includes(r.kind) && r.when && typeof r.when === 'object')
     .map((r) => {
       const when = {
-        type: ['date', 'range', 'weekdays'].includes(r.when.type) ? r.when.type : 'date',
+        type: ['date', 'range', 'list', 'weekdays'].includes(r.when.type) ? r.when.type : 'date',
+        dates: Array.isArray(r.when.dates) ? r.when.dates.filter((d) => parseISODate(d)) : [],
+        names: r.when.names && typeof r.when.names === 'object' ? r.when.names : {},
         weekdays: Array.isArray(r.when.weekdays) ? r.when.weekdays.filter((d) => Number.isInteger(d) && d >= 0 && d < 7) : [],
         date: parseISODate(r.when.date) ? r.when.date : toISODate(new Date()),
         endDate: parseISODate(r.when.endDate) ? r.when.endDate : (parseISODate(r.when.date) ? r.when.date : toISODate(new Date())),
       };
+      if (r.kind === 'day') {
+        return {
+          id: typeof r.id === 'string' ? r.id : newRuleId(),
+          kind: 'day', when,
+          name: typeof r.name === 'string' ? r.name : 'Feriado',
+          shifts: Array.isArray(r.shifts) ? r.shifts.map((x) => ({
+            on: !!(x && x.on),
+            blocks: x && okBlocks(x.blocks) ? x.blocks : [{ start: 8, end: 16 }],
+            need: x && isNum(x.need) ? Math.max(1, Math.round(x.need)) : 1,
+          })) : [],
+        };
+      }
       if (r.kind === 'event') {
         return {
           id: typeof r.id === 'string' ? r.id : newRuleId(),
@@ -79,6 +106,13 @@ function daysOf(rule, period) {
   if (when.type === 'weekdays') {
     for (let d = 0; d < period.totalDays; d++) {
       if (when.weekdays.includes((period.startWeekday + d) % 7)) out.push(d);
+    }
+    return out;
+  }
+  if (when.type === 'list') {
+    const set = new Set(when.dates || []);
+    for (let d = 0; d < period.totalDays; d++) {
+      if (set.has(toISODate(addDays(period.start, d)))) out.push(d);
     }
     return out;
   }
@@ -114,6 +148,21 @@ export function resolveDayRules(rules, period, shiftCount, shifts = null) {
       }
       continue;
     }
+    if (r.kind === 'day') {
+      for (const day of days) {
+        if (shifts) {
+          const iso = toISODate(addDays(period.start, day));
+          const holiday = r.when.names?.[iso];
+          pushLabel(labels, day, `${r.name || 'Día con horario propio'}${holiday ? ` (${holiday})` : ''}: ${describeDayShifts(r, shifts)}`);
+        }
+        for (let si = 0; si < shiftCount; si++) {
+          const x = r.shifts[si];
+          if (!x) continue; // turno creado después de la regla: queda normal
+          overrides.set(`${day}:${si}`, x.on ? { blocks: x.blocks, need: x.need } : { need: 0 });
+        }
+      }
+      continue;
+    }
     if (r.shift >= shiftCount || (!r.changeHours && !r.changeNeed)) continue;
     const text = shifts ? describeRule(r, shifts) : null;
     for (const day of days) {
@@ -140,6 +189,15 @@ function pushLabel(map, day, text) {
 
 const dateFmt = new Intl.DateTimeFormat('es', { day: 'numeric', month: 'short', year: 'numeric' });
 
+function describeDayShifts(rule, shifts) {
+  const parts = shifts.map((s, si) => {
+    const x = rule.shifts[si];
+    if (!x || !x.on) return null;
+    return `${s.name} ${blocksLabel(x.blocks)}${x.need !== 1 ? `, ${x.need} personas` : ', 1 persona'}`;
+  }).filter(Boolean);
+  return parts.length ? parts.join('; ') : 'sin turnos';
+}
+
 export function describeWhen(when) {
   if (when.type === 'weekdays') {
     if (when.weekdays.length === 0) return 'Ningún día elegido';
@@ -148,6 +206,12 @@ export function describeWhen(when) {
     const names = sorted.map((d) => WEEKDAYS_PLURAL[d]);
     const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}` : names[0];
     return `Todos los ${list}`;
+  }
+  if (when.type === 'list') {
+    const ds = when.dates || [];
+    if (!ds.length) return 'Ninguna fecha elegida';
+    const shown = [...ds].sort().slice(0, 6).map((d) => dateFmt.format(parseISODate(d)));
+    return `${shown.join(', ')}${ds.length > 6 ? ` y ${ds.length - 6} más` : ''}`;
   }
   const from = parseISODate(when.date);
   if (when.type === 'range') {
@@ -158,6 +222,7 @@ export function describeWhen(when) {
 }
 
 export function describeRule(rule, shifts) {
+  if (rule.kind === 'day') return `${rule.name || 'Día con horario propio'}: ${describeDayShifts(rule, shifts)}`;
   if (rule.kind === 'event') {
     return `${rule.name || 'Actividad'}: todas de ${blocksLabel(rule.blocks)} (${formatDuration(hoursOf(rule.blocks))} más para cada una)`;
   }

@@ -36,7 +36,10 @@ let SHIFTS_REF = [];
 
 function needOn(day, si) {
   const o = OVERRIDE_NEED.get(`${day}:${si}`);
-  return o != null ? o : SHIFTS_REF[si].workersNeeded;
+  if (o != null) return o;
+  const wk = SHIFTS_REF[si].weekly?.[dow(day)];
+  if (wk && Number.isFinite(wk.need)) return wk.need;
+  return SHIFTS_REF[si].workersNeeded;
 }
 
 function isLocked(day, si, workerId) {
@@ -74,6 +77,9 @@ function getBlocks(shift, dayIndex) {
     const o = OVERRIDE_BLOCKS.get(`${dayIndex}:${si}`);
     if (o) return o;
   }
+  // Horario distinto para cada día de la semana
+  const wk = shift.weekly?.[dow(dayIndex)];
+  if (wk && wk.blocks && wk.blocks.length > 0) return wk.blocks;
   if (isWeekendDay(dayIndex) && shift.weekendBlocks && shift.weekendBlocks.length > 0) {
     return shift.weekendBlocks;
   }
@@ -1015,7 +1021,14 @@ export function generateSchedule(config) {
   rawShifts.forEach((s, i) => {
     if (s.blocks && s.blocks.length > 0) {
       shiftIndexMap[i] = shifts.length;
-      shifts.push({ ...s, workersNeeded: Math.max(1, Math.round(Number(s.workersNeeded) || 1)) });
+      const okB = (bs) => Array.isArray(bs) && bs.length > 0 && bs.every((b) => b && Number.isFinite(b.start) && Number.isFinite(b.end));
+      const weekly = Array.isArray(s.weekly) && s.weekly.length === 7
+        ? s.weekly.map((d) => ({
+          blocks: d && okB(d.blocks) ? d.blocks : s.blocks,
+          need: d && Number.isFinite(d.need) ? Math.max(0, Math.round(d.need)) : undefined,
+        }))
+        : null;
+      shifts.push({ ...s, weekly, workersNeeded: Math.max(1, Math.round(Number(s.workersNeeded) || 1)) });
     }
   });
   if (workerNames.length === 0 || shifts.length === 0) {

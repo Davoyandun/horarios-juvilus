@@ -11,7 +11,7 @@ export default function BlockList({ title, blocks, onBlock, onAdd, onRemove }) {
     let start = b.start;
     while (start < cursor) start += 24;
     const end = start + blockDuration(b.start, b.end);
-    nextDay.push(start >= 24 ? 'madrugada' : end > 24 ? 'pasa la medianoche' : null);
+    nextDay.push(start >= 24 ? 'del día siguiente' : end > 24 ? 'termina al día siguiente' : null);
     cursor = end;
   }
 
@@ -21,6 +21,12 @@ export default function BlockList({ title, blocks, onBlock, onAdd, onRemove }) {
         <span>{title}</span>
         <strong>{formatDuration(hoursOf(blocks))}</strong>
       </div>
+      {blocks.length > 0 && (
+        <p className="blocks-span">
+          Entra a las {toTimeStr(blocks[0].start)} y sale a las {toTimeStr(blocks[blocks.length - 1].end)}
+          {cursor > 24 ? ' del día siguiente' : ''}.
+        </p>
+      )}
       <ul>
         {blocks.map((b, bi) => (
           <li key={bi} className="block">

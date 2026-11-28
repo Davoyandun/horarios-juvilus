@@ -1,6 +1,7 @@
+import { useState } from 'react';
 import {
-  SHIFT_PALETTE, MAX_WORKERS, paletteFor, toDecimal, toTimeStr, formatDuration, blockDuration,
-  hoursOf, shiftHoursForDay, isDayShift,
+  SHIFT_PALETTE, MAX_WORKERS, paletteFor, toDecimal, formatDuration, hoursOf, blocksLabel,
+  shiftHoursForDay, isDayShift, scheduleMode, needForDay, blocksForDay, DAY_NAMES,
 } from '../lib/format';
 import {
   NumberField, Stepper, ShiftIcon, CloseIcon, PlusIcon, AlertIcon,
@@ -31,52 +32,6 @@ export default function ConfigView({
     shifts: prev.shifts.map((s, i) => (i === si ? { ...s, ...patch } : s)),
   }));
 
-  const setBlock = (si, bi, field, timeStr, weekend) => {
-    const dec = toDecimal(timeStr);
-    if (dec == null) return; // campo vacío a medio escribir: no tocar
-    const key = weekend ? 'weekendBlocks' : 'blocks';
-    update((prev) => ({
-      shifts: prev.shifts.map((s, i) => {
-        if (i !== si) return s;
-        const blocks = s[key].map((b, j) => (j === bi ? { ...b, [field]: dec } : b));
-        return { ...s, [key]: blocks };
-      }),
-    }));
-  };
-
-  const addBlock = (si, weekend) => {
-    const key = weekend ? 'weekendBlocks' : 'blocks';
-    update((prev) => ({
-      shifts: prev.shifts.map((s, i) => {
-        if (i !== si) return s;
-        const last = s[key][s[key].length - 1];
-        const start = last ? (last.end + 1) % 24 : 8;
-        return { ...s, [key]: [...s[key], { start, end: (start + 2) % 24 }] };
-      }),
-    }));
-  };
-
-  const removeBlock = (si, bi, weekend) => {
-    const key = weekend ? 'weekendBlocks' : 'blocks';
-    update((prev) => ({
-      shifts: prev.shifts.map((s, i) => {
-        if (i !== si || s[key].length <= 1) return s;
-        return { ...s, [key]: s[key].filter((_, j) => j !== bi) };
-      }),
-    }));
-  };
-
-  const toggleWeekend = (si) => update((prev) => ({
-    shifts: prev.shifts.map((s, i) => {
-      if (i !== si) return s;
-      if (s.weekendBlocks && s.weekendBlocks.length) {
-        const { weekendBlocks: _omit, ...rest } = s;
-        return rest;
-      }
-      return { ...s, weekendBlocks: s.blocks.map((b) => ({ ...b })) };
-    }),
-  }));
-
   const addShift = () => update((prev) => {
     const used = new Set(prev.shifts.map((s, i) => paletteFor(s, i).id));
     const color = (SHIFT_PALETTE.find((p) => !used.has(p.id)) || SHIFT_PALETTE[prev.shifts.length % SHIFT_PALETTE.length]).id;
@@ -99,9 +54,11 @@ export default function ConfigView({
 
   // ─── Fechas ─────────────────────────────────────────────────────
   // ─── Resumen y avisos ───────────────────────────────────────────
-  const slotsPerDay = shifts.reduce((s, sh) => s + sh.workersNeeded, 0);
-  const coverageWeek = shifts.reduce(
-    (sum, s) => sum + (shiftHoursForDay(s, 0) * 5 + shiftHoursForDay(s, 5) * 2) * s.workersNeeded, 0,
+  // Personas y horas de cuidado en una semana normal (sin días especiales)
+  const slotsByDow = [0, 1, 2, 3, 4, 5, 6].map((d) => shifts.reduce((s, sh) => s + needForDay(sh, d), 0));
+  const slotsPerDay = Math.max(...slotsByDow);
+  const coverageWeek = [0, 1, 2, 3, 4, 5, 6].reduce(
+    (sum, d) => sum + shifts.reduce((acc, s) => acc + shiftHoursForDay(s, d) * needForDay(s, d), 0), 0,
   );
   const perPerson = workerCount > 0 ? coverageWeek / workerCount : 0;
 
@@ -116,7 +73,7 @@ export default function ConfigView({
     issues.push(`El objetivo (${targetWeeklyHours} h) es mayor que el tope semanal (${maxWeeklyHours} h).`);
   }
   shifts.forEach((s) => {
-    const all = [...s.blocks, ...(s.weekendBlocks || [])];
+    const all = [...s.blocks, ...(s.weekendBlocks || []), ...((s.weekly || []).flatMap((d) => d.blocks || []))];
     if (all.some((b) => b.start === b.end)) {
       issues.push(`"${s.name}" tiene un bloque que empieza y termina a la misma hora (cuenta como 24 h).`);
     }
@@ -172,7 +129,7 @@ export default function ConfigView({
         <section className="section" aria-labelledby="sec-turnos">
           <header className="section-head">
             <h2 id="sec-turnos">Turnos</h2>
-            <p>Un turno puede tener varios bloques con descansos en medio. Los que cruzan la medianoche se cuentan solos.</p>
+            <p>Un turno puede tener varios bloques con descansos en medio y puede terminar al día siguiente (por ejemplo, de 15:00 a 07:00). El horario y las personas pueden ser iguales todos los días, distintos el fin de semana o distintos cada día.</p>
           </header>
           <div className="shifts">
             {shifts.map((shift, si) => (
@@ -182,10 +139,6 @@ export default function ConfigView({
                 index={si}
                 canRemove={shifts.length > 1}
                 onChange={(patch) => setShift(si, patch)}
-                onBlock={(bi, field, v, weekend) => setBlock(si, bi, field, v, weekend)}
-                onAddBlock={(weekend) => addBlock(si, weekend)}
-                onRemoveBlock={(bi, weekend) => removeBlock(si, bi, weekend)}
-                onToggleWeekend={() => toggleWeekend(si)}
                 onRemove={() => removeShift(si)}
               />
             ))}
@@ -284,7 +237,9 @@ export default function ConfigView({
           ? <p className="error" role="alert">{period.error}</p>
           : <p className="summary-line"><strong>{period.summary}</strong></p>}
         <p className="summary-line">
-          {slotsPerDay} {slotsPerDay === 1 ? 'turno' : 'turnos'} al día, {formatDuration(coverageWeek)} de cuidado por semana.
+          {Math.min(...slotsByDow) === slotsPerDay
+            ? `${slotsPerDay} ${slotsPerDay === 1 ? 'persona' : 'personas'} en turno cada día`
+            : `De ${Math.min(...slotsByDow)} a ${slotsPerDay} personas en turno según el día`}, {formatDuration(coverageWeek)} de cuidado por semana.
         </p>
 
         <div className={`meter meter-${perPersonState}`}>
@@ -345,10 +300,38 @@ function initialFor(name, i) {
 
 // ─── Editor de un turno ──────────────────────────────────────────
 
-function ShiftEditor({ shift, index, canRemove, onChange, onBlock, onAddBlock, onRemoveBlock, onToggleWeekend, onRemove }) {
+const SCHEDULE_MODES = [
+  { id: 'same', label: 'Igual todos los días' },
+  { id: 'weekend', label: 'Distinto el fin de semana' },
+  { id: 'weekly', label: 'Distinto cada día' },
+];
+
+const DAY_NAMES_FULL = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
+
+function ShiftEditor({ shift, index, canRemove, onChange, onRemove }) {
   const p = paletteFor(shift, index);
-  const hasWeekend = !!(shift.weekendBlocks && shift.weekendBlocks.length);
+  const mode = scheduleMode(shift);
   const nameId = `shift-name-${index}`;
+  const [openDay, setOpenDay] = useState(null);
+
+  const copy = (bs) => bs.map((b) => ({ ...b }));
+
+  function setMode(m) {
+    if (m === mode) return;
+    const { weekendBlocks: _w, weekly: _k, ...base } = shift;
+    if (m === 'same') onChange({ ...base, weekendBlocks: undefined, weekly: undefined });
+    if (m === 'weekend') onChange({ ...base, weekly: undefined, weekendBlocks: copy(blocksForDay(shift, 5)) });
+    if (m === 'weekly') {
+      onChange({
+        ...base,
+        weekendBlocks: undefined,
+        weekly: [0, 1, 2, 3, 4, 5, 6].map((d) => ({ blocks: copy(blocksForDay(shift, d)), need: needForDay(shift, d) })),
+      });
+      setOpenDay(null);
+    }
+  }
+
+  const setDay = (d, patch) => onChange({ weekly: shift.weekly.map((x, i) => (i === d ? { ...x, ...patch } : x)) });
 
   return (
     <article className="shift" style={{ '--shift': p.bg, '--shift-fg': p.fg }}>
@@ -364,11 +347,13 @@ function ShiftEditor({ shift, index, canRemove, onChange, onBlock, onAddBlock, o
       </div>
 
       <div className="shift-meta">
-        <label className="inline-field">
-          <span>Personas a la vez</span>
-          <Stepper value={shift.workersNeeded} min={1} max={10} label={`personas en ${shift.name}`}
-            onChange={(v) => onChange({ workersNeeded: v })} />
-        </label>
+        {mode !== 'weekly' ? (
+          <label className="inline-field">
+            <span>Personas a la vez</span>
+            <Stepper value={shift.workersNeeded} min={1} max={10} label={`personas en ${shift.name}`}
+              onChange={(v) => onChange({ workersNeeded: v })} />
+          </label>
+        ) : <span className="inline-field">Personas y horario por día</span>}
         <div className="swatches" role="radiogroup" aria-label={`Color de ${shift.name}`}>
           {SHIFT_PALETTE.map((c) => (
             <button key={c.id} type="button" role="radio" aria-checked={p.id === c.id}
@@ -378,29 +363,81 @@ function ShiftEditor({ shift, index, canRemove, onChange, onBlock, onAddBlock, o
         </div>
       </div>
 
-      <BlockList
-        title={hasWeekend ? 'Lunes a viernes' : 'Todos los días'}
-        blocks={shift.blocks}
-        onBlock={(bi, f, v) => onBlock(bi, f, v, false)}
-        onAdd={() => onAddBlock(false)}
-        onRemove={(bi) => onRemoveBlock(bi, false)}
-      />
+      <div className="segmented small shift-modes" role="radiogroup" aria-label={`Horario de ${shift.name}`}>
+        {SCHEDULE_MODES.map((m) => (
+          <label key={m.id} className="segment">
+            <input type="radio" name={`mode-${index}`} checked={mode === m.id} onChange={() => setMode(m.id)} />
+            <span>{m.label}</span>
+          </label>
+        ))}
+      </div>
 
-      <label className="switch">
-        <input type="checkbox" checked={hasWeekend} onChange={onToggleWeekend} />
-        <span className="switch-track" aria-hidden="true"><span /></span>
-        <span>Otro horario el sábado y domingo</span>
-      </label>
-
-      {hasWeekend && (
+      {mode !== 'weekly' && (
+        <BlockList
+          title={mode === 'weekend' ? 'Lunes a viernes' : 'Todos los días'}
+          {...blockProps(shift.blocks, (blocks) => onChange({ blocks }))}
+        />
+      )}
+      {mode === 'weekend' && (
         <BlockList
           title="Sábado y domingo"
-          blocks={shift.weekendBlocks}
-          onBlock={(bi, f, v) => onBlock(bi, f, v, true)}
-          onAdd={() => onAddBlock(true)}
-          onRemove={(bi) => onRemoveBlock(bi, true)}
+          {...blockProps(shift.weekendBlocks, (weekendBlocks) => onChange({ weekendBlocks }))}
         />
+      )}
+
+      {mode === 'weekly' && (
+        <ul className="week-days">
+          {shift.weekly.map((d, di) => {
+            const isOpen = openDay === di;
+            const off = d.need === 0;
+            return (
+              <li key={di} className={`week-day${isOpen ? ' is-open' : ''}${off ? ' is-off' : ''}`}>
+                <div className="week-day-row">
+                  <button type="button" className="week-day-toggle" aria-expanded={isOpen}
+                    onClick={() => setOpenDay(isOpen ? null : di)}>
+                    <span className="week-day-name">{DAY_NAMES[di]}</span>
+                    <span className="week-day-hours">
+                      {off ? 'No se cubre' : `${blocksLabel(d.blocks)} (${formatDuration(hoursOf(d.blocks))})`}
+                    </span>
+                  </button>
+                  <Stepper value={d.need} min={0} max={10} label={`personas el ${DAY_NAMES_FULL[di].toLowerCase()}`}
+                    onChange={(v) => setDay(di, { need: v })} />
+                </div>
+                {isOpen && (
+                  <div className="week-day-body">
+                    <BlockList
+                      title={`Horario del ${DAY_NAMES_FULL[di].toLowerCase()}`}
+                      {...blockProps(d.blocks, (blocks) => setDay(di, { blocks }))}
+                    />
+                    <button type="button" className="btn btn-link small"
+                      onClick={() => onChange({ weekly: shift.weekly.map((x) => ({ ...x, blocks: copy(d.blocks) })) })}>
+                      Copiar este horario a todos los días
+                    </button>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
       )}
     </article>
   );
+}
+
+// Manejadores de BlockList para una lista de bloques cualquiera
+function blockProps(blocks, set) {
+  return {
+    blocks,
+    onBlock: (bi, field, timeStr) => {
+      const dec = toDecimal(timeStr);
+      if (dec == null) return;
+      set(blocks.map((b, j) => (j === bi ? { ...b, [field]: dec } : b)));
+    },
+    onAdd: () => {
+      const last = blocks[blocks.length - 1];
+      const start = last ? (last.end + 1) % 24 : 8;
+      set([...blocks, { start, end: (start + 2) % 24 }]);
+    },
+    onRemove: (bi) => { if (blocks.length > 1) set(blocks.filter((_, j) => j !== bi)); },
+  };
 }
