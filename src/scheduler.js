@@ -915,15 +915,25 @@ function fillGaps(state, config) {
 
 export function generateSchedule(config) {
   const {
-    workerNames,
-    shifts,
-    weeks,
+    workerNames: rawNames,
+    shifts: rawShifts,
+    weeks: rawWeeks,
     minRestHours = 0,
     targetWeeklyHours = 40,
     maxWeeklyHours = 48,
     weekendPriority = 0, // 0 = desactivada, 1 = baja, 2 = media, 3 = alta
     maxConsecutiveDays = 6, // tope duro de dias seguidos trabajados (0 = sin limite)
   } = config;
+
+  // Saneamiento de entrada: nunca confiar en lo que llega del formulario
+  const weeks = Math.max(1, Math.round(Number(rawWeeks) || 1));
+  const workerNames = rawNames.map((n, i) => (String(n ?? '').trim() || `Tutora ${i + 1}`));
+  const shifts = rawShifts
+    .filter((s) => s.blocks && s.blocks.length > 0)
+    .map((s) => ({ ...s, workersNeeded: Math.max(1, Math.round(Number(s.workersNeeded) || 1)) }));
+  if (workerNames.length === 0 || shifts.length === 0) {
+    throw new Error('Hace falta al menos una tutora y un turno.');
+  }
 
   const fullConfig = { workerNames, shifts, weeks, minRestHours, targetWeeklyHours, maxWeeklyHours, weekendPriority, maxConsecutiveDays };
   const totalDays = weeks * 7;
@@ -956,8 +966,10 @@ export function generateSchedule(config) {
   // Recalcular estadisticas despues de swaps
   const stats = workers.map((w) => {
     // Reconstruir desde schedule (fuente de verdad post-swaps)
+    // Por nombre (compatibilidad) y por índice (robusto si dos turnos se llaman igual)
     const shiftCounts = {};
     for (const s of shifts) shiftCounts[s.name] = 0;
+    const shiftCountsByIndex = new Array(shifts.length).fill(0);
     const weeklyHrs = {};
     let total = 0;
     const workedDays = new Set();
@@ -966,6 +978,7 @@ export function generateSchedule(config) {
       for (let si = 0; si < shifts.length; si++) {
         if (schedule[d][si].includes(w.id)) {
           shiftCounts[shifts[si].name]++;
+          shiftCountsByIndex[si]++;
           const wk = Math.floor(d / 7);
           const hrs = shiftHrsByDay[d][si];
           weeklyHrs[wk] = (weeklyHrs[wk] || 0) + hrs;
@@ -1016,8 +1029,9 @@ export function generateSchedule(config) {
     return {
       name: w.name,
       totalHours: total,
-      totalShifts: Object.values(shiftCounts).reduce((a, b) => a + b, 0),
+      totalShifts: shiftCountsByIndex.reduce((a, b) => a + b, 0),
       shiftCounts,
+      shiftCountsByIndex,
       daysOff: totalDays - workedDays.size,
       freeWeekends,
       maxConsecutiveWorkDays: maxRun,

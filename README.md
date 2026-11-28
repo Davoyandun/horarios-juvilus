@@ -6,6 +6,10 @@ Generador de horarios rotativos para las tutoras de la Fundación JUVILUS. Repar
 - respeta el descanso mínimo entre turnos y el máximo de días seguidos,
 - admite horarios distintos para el fin de semana y da prioridad a fines de semana libres.
 
+La pantalla tiene tres partes: **Preparar** (periodo, tutoras, turnos y reglas), **Horario** (la tabla con fechas reales, lista para imprimir o guardar en PDF) y **Revisión** (comprueba cobertura, horas, descanso y días seguidos).
+
+La configuración y el último horario se guardan solo en el navegador de quien lo usa; los nombres reales no se suben a ningún lado. El cálculo corre en segundo plano (Web Worker), así que la pantalla no se congela con periodos largos.
+
 Publicado en: https://davoyandun.github.io/horarios-juvilus/
 
 ## Desarrollo
