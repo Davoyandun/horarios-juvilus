@@ -1,30 +1,63 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   DAY_NAMES, paletteFor, shiftCode, isDayShift, shiftHoursForDay, blocksForDay, blocksLabel,
-  formatDuration, parseISODate, mondayOf, addDays, formatRange, formatShortDate,
+  formatDuration, parseISODate, addDays, formatShortDate, toISODate,
 } from '../lib/format';
-import { ShiftIcon, PrintIcon, AlertIcon } from './ui';
+import { ShiftIcon, PrintIcon, AlertIcon, PinIcon, CloseIcon } from './ui';
 
 export const DEFAULT_RULES = { minRestHours: 11, targetWeeklyHours: 40, maxWeeklyHours: 48, maxConsecutiveDays: 6 };
 
-export default function ScheduleView({ generated, isStale, status, onRegenerate, onEdit }) {
+const longDay = new Intl.DateTimeFormat('es', { weekday: 'long', day: 'numeric', month: 'long' });
+
+// Calendario del resultado: semanas de lunes a domingo, con los días fuera
+// del periodo como null.
+export function calendarOf(generated) {
+  const { result } = generated;
+  const start = parseISODate(generated.startDate) || new Date();
+  const startWeekday = result.startWeekday ?? 0;
+  const weekCount = result.weeks ?? Math.ceil((startWeekday + result.totalDays) / 7);
+  const weeks = [];
+  for (let w = 0; w < weekCount; w++) {
+    const days = [];
+    for (let di = 0; di < 7; di++) {
+      const day = w * 7 - startWeekday + di;
+      days.push(day >= 0 && day < result.totalDays ? { day, date: addDays(start, day), dow: di } : null);
+    }
+    weeks.push(days);
+  }
+  return { start, weeks };
+}
+
+export default function ScheduleView({ generated, isStale, status, onRegenerate, onEdit, manual, workerCount, onManualCell }) {
   const { result } = generated;
   const rules = generated.rules || DEFAULT_RULES;
   const { schedule, totalDays, shifts, workerNames, warnings } = result;
-  const weekCount = Math.ceil(totalDays / 7);
-  const monday = mondayOf(parseISODate(generated.startDate) || new Date());
-  const lastDay = addDays(monday, totalDays - 1);
+  const { start, weeks } = calendarOf(generated);
+  const end = addDays(start, totalDays - 1);
   const working = status === 'working';
+  const [menu, setMenu] = useState(null); // { worker, day, date, x, y }
 
-  // Faltantes por día (para marcar huecos en la tabla)
   const missingByDay = Array.from({ length: totalDays }, (_, d) =>
     shifts.reduce((sum, s, si) => sum + Math.max(0, s.workersNeeded - schedule[d][si].length), 0));
+
+  // Cambios a mano por "fecha|tutora"
+  const manualMap = new Map();
+  for (const p of manual.pins) manualMap.set(`${p.date}|${p.worker}`, { type: 'pin', shift: p.shift });
+  for (const o of manual.off) manualMap.set(`${o.date}|${o.worker}`, { type: 'off' });
+  const manualCount = manual.pins.length + manual.off.length;
+
+  const pinIssues = result.pinIssues || [];
+  const title = generated.periodLabel || `Horario del ${formatShortDate(start)} al ${formatShortDate(end)}`;
 
   return (
     <div className="schedule">
       <header className="page-head">
         <div>
-          <h2>Horario del {formatRange(monday, lastDay)}</h2>
-          <p>{workerNames.length} tutoras, {shifts.length} {shifts.length === 1 ? 'turno' : 'turnos'}, {weekCount} {weekCount === 1 ? 'semana' : 'semanas'}.</p>
+          <h2>{title}</h2>
+          <p>
+            {workerNames.length} tutoras, {shifts.length} {shifts.length === 1 ? 'turno' : 'turnos'}, {totalDays} días
+            {manualCount > 0 ? `, ${manualCount} ${manualCount === 1 ? 'cambio' : 'cambios'} a mano` : ''}.
+          </p>
         </div>
         <div className="page-actions no-print">
           <button type="button" className="btn btn-ghost" onClick={onEdit}>Cambiar configuración</button>
@@ -36,9 +69,9 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
 
       {isStale && (
         <div className="notice notice-info no-print" role="status">
-          <span>Cambiaste la configuración después de generar este horario.</span>
+          <span>Hay cambios que aún no están en este horario. Genéralo de nuevo para aplicarlos; lo fijado a mano se respeta.</span>
           <button type="button" className="btn btn-small" onClick={onRegenerate} disabled={working}>
-            {working ? 'Generando…' : 'Generar de nuevo'}
+            {working ? 'Generando…' : 'Aplicar y generar de nuevo'}
           </button>
         </div>
       )}
@@ -48,7 +81,17 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
           <AlertIcon />
           <div>
             <strong>{warnings.length === 1 ? 'Queda 1 turno sin cubrir.' : `Quedan ${warnings.length} turnos sin cubrir.`}</strong>
-            <span> No alcanzan las tutoras con las reglas actuales: agrega una tutora, sube el tope semanal o baja el descanso mínimo. Los días afectados están marcados en rojo.</span>
+            <span> No alcanzan las tutoras con las reglas y los cambios a mano actuales: agrega una tutora, sube el tope semanal, baja el descanso mínimo o quita algún día marcado como «no puede». Los días afectados están en rojo.</span>
+          </div>
+        </div>
+      )}
+
+      {pinIssues.length > 0 && (
+        <div className="notice notice-warn" role="status">
+          <AlertIcon />
+          <div>
+            <strong>Algo de lo que fijaste a mano rompe una regla.</strong>
+            <span> {describePinIssues(pinIssues, workerNames, start, rules)}</span>
           </div>
         </div>
       )}
@@ -72,15 +115,21 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
             </li>
           );
         })}
+        <li className="legend-hint no-print">
+          <PinIcon /> <span>Toca una celda para fijar un turno o marcar que no puede.</span>
+        </li>
       </ul>
 
-      {Array.from({ length: weekCount }, (_, w) => {
-        const weekStart = addDays(monday, w * 7);
+      {weeks.map((days, w) => {
+        const inRange = days.filter(Boolean);
+        const first = inRange[0].date;
+        const last = inRange[inRange.length - 1].date;
+        const partial = inRange.length < 7;
         return (
           <section key={w} className="week" aria-labelledby={`week-${w}`}>
             <h3 id={`week-${w}`}>
               Semana {w + 1}
-              <span>{formatShortDate(weekStart)} – {formatShortDate(addDays(weekStart, 6))}</span>
+              <span>{formatShortDate(first)} – {formatShortDate(last)}{partial ? ` (${inRange.length} ${inRange.length === 1 ? 'día' : 'días'})` : ''}</span>
             </h3>
             <div className="table-scroll">
               <table className="roster">
@@ -88,13 +137,14 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
                   <tr>
                     <th scope="col" className="col-name">Tutora</th>
                     {DAY_NAMES.map((d, di) => {
-                      const day = w * 7 + di;
-                      const date = addDays(weekStart, di);
-                      const gap = day < totalDays && missingByDay[day] > 0;
+                      const info = days[di];
+                      if (!info) return <th key={di} scope="col" className="col-day is-out"><span className="day-name">{d}</span></th>;
+                      const gap = missingByDay[info.day] > 0;
+                      const monthStart = info.date.getDate() === 1;
                       return (
                         <th key={di} scope="col" className={`col-day${di >= 5 ? ' weekend' : ''}${gap ? ' has-gap' : ''}`}>
                           <span className="day-name">{d}</span>
-                          <span className="day-num">{date.getDate()}</span>
+                          <span className="day-num">{monthStart ? formatShortDate(info.date) : info.date.getDate()}</span>
                         </th>
                       );
                     })}
@@ -104,34 +154,69 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
                 <tbody>
                   {workerNames.map((name, wi) => {
                     let weekHours = 0;
-                    const cells = DAY_NAMES.map((_, di) => {
-                      const day = w * 7 + di;
-                      if (day >= totalDays) return <td key={di} />;
+                    const cells = days.map((info, di) => {
+                      if (!info) return <td key={di} className="cell is-out" aria-hidden="true" />;
+                      const iso = toISODate(info.date);
+                      const m = wi < workerCount ? manualMap.get(`${iso}|${wi}`) : null;
                       const mine = [];
                       shifts.forEach((s, si) => {
-                        if (schedule[day][si].includes(wi)) {
+                        if (schedule[info.day][si].includes(wi)) {
                           mine.push(si);
                           weekHours += shiftHoursForDay(s, di);
                         }
                       });
-                      const cls = `cell${di >= 5 ? ' weekend' : ''}`;
-                      if (mine.length === 0) {
-                        return <td key={di} className={`${cls} is-free`}><span className="cell-free">libre</span></td>;
+                      const label = `${name}, ${longDay.format(info.date)}`;
+                      const open = (e) => {
+                        const r = e.currentTarget.getBoundingClientRect();
+                        setMenu({ worker: wi, date: iso, label, x: r.left + r.width / 2, y: r.bottom, top: r.top });
+                      };
+                      const isOpen = menu && menu.worker === wi && menu.date === iso;
+
+                      let content;
+                      if (m && m.type === 'off') {
+                        const pending = mine.length > 0;
+                        content = (
+                          <span className={`cell-off${pending ? ' is-pending' : ''}`}>
+                            no puede
+                          </span>
+                        );
+                      } else if (m && m.type === 'pin' && shifts[m.shift]) {
+                        const s = shifts[m.shift];
+                        const p = paletteFor(s, m.shift);
+                        const pending = !mine.includes(m.shift);
+                        content = (
+                          <span className={`cell-shift is-pinned${pending ? ' is-pending' : ''}`} style={{ background: p.bg, color: p.fg }}>
+                            <ShiftIcon day={isDayShift(s)} />
+                            <span>{shiftCode(s, m.shift)}</span>
+                            <PinIcon className="pin-mark" />
+                          </span>
+                        );
+                      } else if (mine.length === 0) {
+                        content = <span className="cell-free">libre</span>;
+                      } else {
+                        content = mine.map((si) => {
+                          const s = shifts[si];
+                          const p = paletteFor(s, si);
+                          return (
+                            <span key={si} className="cell-shift" style={{ background: p.bg, color: p.fg }}>
+                              <ShiftIcon day={isDayShift(s)} />
+                              <span>{shiftCode(s, si)}</span>
+                            </span>
+                          );
+                        });
                       }
+
+                      const tip = mine.length
+                        ? mine.map((si) => `${shifts[si].name}: ${blocksLabel(blocksForDay(shifts[si], di))}`).join('; ')
+                        : 'Libre';
                       return (
-                        <td key={di} className={cls}>
-                          {mine.map((si) => {
-                            const s = shifts[si];
-                            const p = paletteFor(s, si);
-                            const tip = `${s.name}: ${blocksLabel(blocksForDay(s, di))} (${formatDuration(shiftHoursForDay(s, di))})`;
-                            return (
-                              <span key={si} className="cell-shift" style={{ background: p.bg, color: p.fg }} title={tip}>
-                                <ShiftIcon day={isDayShift(s)} />
-                                <span>{shiftCode(s, si)}</span>
-                                <span className="sr-only">{tip}</span>
-                              </span>
-                            );
-                          })}
+                        <td key={di} className={`cell${di >= 5 ? ' weekend' : ''}`}>
+                          <button type="button" className="cell-btn" onClick={open} title={tip}
+                            aria-label={`${label}: ${m?.type === 'off' ? 'no puede trabajar' : tip}${m ? ' (cambio a mano)' : ''}. Cambiar`}
+                            aria-haspopup="menu" aria-expanded={isOpen ? 'true' : 'false'}
+                            disabled={wi >= workerCount}>
+                            {content}
+                          </button>
                         </td>
                       );
                     });
@@ -144,12 +229,12 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
                       </tr>
                     );
                   })}
-                  {DAY_NAMES.some((_, di) => missingByDay[w * 7 + di] > 0) && (
+                  {days.some((info) => info && missingByDay[info.day] > 0) && (
                     <tr className="gap-row">
                       <th scope="row" className="col-name">Sin cubrir</th>
-                      {DAY_NAMES.map((_, di) => {
-                        const m = missingByDay[w * 7 + di] || 0;
-                        return <td key={di}>{m > 0 ? `Faltan ${m}` : ''}</td>;
+                      {days.map((info, di) => {
+                        const mi = info ? missingByDay[info.day] : 0;
+                        return <td key={di}>{mi > 0 ? `Faltan ${mi}` : ''}</td>;
                       })}
                       <td />
                     </tr>
@@ -160,6 +245,96 @@ export default function ScheduleView({ generated, isStale, status, onRegenerate,
           </section>
         );
       })}
+
+      {menu && (
+        <CellMenu
+          menu={menu}
+          shifts={shifts}
+          current={manualMap.get(`${menu.date}|${menu.worker}`)}
+          onPick={(action) => { onManualCell(menu.date, menu.worker, action); setMenu(null); }}
+          onClose={() => setMenu(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function describePinIssues(issues, workerNames, start, rules) {
+  const seen = new Set();
+  const parts = [];
+  for (const i of issues) {
+    const key = `${i.kind}|${i.worker}|${i.kind === 'cap' ? '' : i.day}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const who = workerNames[i.worker];
+    const when = formatShortDate(addDays(start, i.day));
+    if (i.kind === 'rest') {
+      parts.push(i.value < 0
+        ? `${who} queda con dos turnos que se cruzan cerca del ${when}`
+        : `${who} descansa solo ${formatDuration(i.value)} cerca del ${when} (mínimo ${formatDuration(rules.minRestHours)})`);
+    } else {
+      parts.push(`${who} pasa de ${rules.maxWeeklyHours} h en la semana del ${when} (${formatDuration(i.value)})`);
+    }
+  }
+  return parts.slice(0, 4).join('. ') + (parts.length > 4 ? '…' : '.');
+}
+
+function CellMenu({ menu, shifts, current, onPick, onClose }) {
+  const ref = useRef(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  useEffect(() => {
+    const close = () => closeRef.current();
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    const onDown = (e) => { if (ref.current && !ref.current.contains(e.target)) close(); };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('scroll', close, { passive: true });
+    ref.current?.querySelector('.cell-menu-item')?.focus();
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('scroll', close);
+    };
+  }, [menu.worker, menu.date]);
+
+  // Posición: debajo de la celda, o encima si no cabe; siempre dentro de la pantalla
+  const width = 260;
+  const left = Math.min(Math.max(8, menu.x - width / 2), window.innerWidth - width - 8);
+  const estHeight = 120 + shifts.length * 44;
+  const below = menu.y + estHeight < window.innerHeight;
+  const style = below ? { left, top: menu.y + 6, width } : { left, bottom: window.innerHeight - menu.top + 6, width };
+
+  return (
+    <div className="cell-menu" role="menu" aria-label={menu.label} ref={ref} style={style}>
+      <div className="cell-menu-head">
+        <strong>{menu.label}</strong>
+        <button type="button" className="icon-btn small" onClick={onClose} aria-label="Cerrar"><CloseIcon /></button>
+      </div>
+      {shifts.map((s, si) => {
+        const p = paletteFor(s, si);
+        const on = current?.type === 'pin' && current.shift === si;
+        return (
+          <button key={si} type="button" role="menuitemradio" aria-checked={on} className={`cell-menu-item${on ? ' is-on' : ''}`}
+            onClick={() => onPick({ type: 'pin', shift: si })}>
+            <span className="cell-shift mini" style={{ background: p.bg, color: p.fg }}>
+              <ShiftIcon day={isDayShift(s)} /> {shiftCode(s, si)}
+            </span>
+            Fijar {s.name}
+          </button>
+        );
+      })}
+      <button type="button" role="menuitemradio" aria-checked={current?.type === 'off'}
+        className={`cell-menu-item${current?.type === 'off' ? ' is-on' : ''}`} onClick={() => onPick({ type: 'off' })}>
+        <span className="cell-off mini">no</span>
+        No puede trabajar
+      </button>
+      <button type="button" role="menuitemradio" aria-checked={!current}
+        className={`cell-menu-item${!current ? ' is-on' : ''}`} onClick={() => onPick({ type: 'clear' })}>
+        <span className="cell-free mini" />
+        Que decida el generador
+      </button>
     </div>
   );
 }

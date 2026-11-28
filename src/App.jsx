@@ -3,7 +3,8 @@ import ConfigView from './components/ConfigView';
 import ScheduleView from './components/ScheduleView';
 import StatsView from './components/StatsView';
 import { loadSaved, save, clearSaved } from './lib/storage';
-import { MAX_WORKERS, nextMonday, paletteFor, parseISODate, toISODate } from './lib/format';
+import { MAX_WORKERS, paletteFor, parseISODate, toISODate } from './lib/format';
+import { defaultPeriod, resolvePeriod, dayIndexOf, MAX_DAYS, PERIOD_MODES } from './lib/period';
 import './App.css';
 
 // ─── Valores iniciales ───────────────────────────────────────────
@@ -42,8 +43,10 @@ function defaultSettings() {
     workerCount: 4,
     workerNames: defaultNames(),
     shifts: DEFAULT_SHIFTS,
-    startDate: toISODate(nextMonday()),
-    weeks: 4,
+    period: defaultPeriod(),
+    // Cambios a mano: turnos fijados y días en que alguien no puede trabajar.
+    // Se guardan por fecha, así siguen valiendo si cambias el periodo.
+    manual: { pins: [], off: [] },
     minRestHours: 11,
     targetWeeklyHours: 40,
     maxWeeklyHours: 48,
@@ -81,19 +84,46 @@ function restore(saved) {
       workersNeeded: isNum(sh.workersNeeded) ? Math.max(1, Math.round(sh.workersNeeded)) : 1,
     }));
   }
-  if (typeof s.startDate === 'string' && parseISODate(s.startDate)) out.startDate = s.startDate;
-  for (const k of ['weeks', 'minRestHours', 'targetWeeklyHours', 'maxWeeklyHours', 'weekendPriority', 'maxConsecutiveDays']) {
+  // Periodo (y migración del formato viejo: lunes + semanas)
+  const per = s.period;
+  if (per && typeof per === 'object') {
+    const p = { ...base.period };
+    if (PERIOD_MODES.some((m) => m.id === per.mode)) p.mode = per.mode;
+    if (typeof per.month === 'string' && /^\d{4}-\d{2}$/.test(per.month)) p.month = per.month;
+    if (typeof per.startDate === 'string' && parseISODate(per.startDate)) p.startDate = per.startDate;
+    if (typeof per.endDate === 'string' && parseISODate(per.endDate)) p.endDate = per.endDate;
+    if (isNum(per.weeks)) p.weeks = Math.min(26, Math.max(1, Math.round(per.weeks)));
+    if (isNum(per.days)) p.days = Math.min(MAX_DAYS, Math.max(1, Math.round(per.days)));
+    out.period = p;
+  } else if (typeof s.startDate === 'string' && parseISODate(s.startDate)) {
+    out.period = { ...base.period, mode: 'weeks', startDate: s.startDate, weeks: isNum(s.weeks) ? s.weeks : 4 };
+  }
+  const m = s.manual;
+  if (m && typeof m === 'object') {
+    const okDate = (d) => typeof d === 'string' && !!parseISODate(d);
+    out.manual = {
+      pins: Array.isArray(m.pins) ? m.pins.filter((x) => x && okDate(x.date) && isNum(x.shift) && isNum(x.worker)) : [],
+      off: Array.isArray(m.off) ? m.off.filter((x) => x && okDate(x.date) && isNum(x.worker)) : [],
+    };
+  }
+  for (const k of ['minRestHours', 'targetWeeklyHours', 'maxWeeklyHours', 'weekendPriority', 'maxConsecutiveDays']) {
     if (isNum(s[k])) out[k] = s[k];
   }
   return out;
 }
 
 // Lo que el generador necesita (y con lo que se detecta si el horario quedó desactualizado)
-function generatorInput(st) {
+function generatorInput(st, period) {
+  const inPeriod = (x) => x.worker < st.workerCount && dayIndexOf(x.date, period.start, period.totalDays) != null;
   return {
     workerNames: st.workerNames.slice(0, st.workerCount).map((n, i) => n.trim() || `Tutora ${i + 1}`),
     shifts: st.shifts,
-    weeks: st.weeks,
+    totalDays: period.totalDays,
+    startWeekday: period.startWeekday,
+    pinned: st.manual.pins.filter((x) => inPeriod(x) && x.shift < st.shifts.length)
+      .map((x) => ({ day: dayIndexOf(x.date, period.start, period.totalDays), shift: x.shift, worker: x.worker })),
+    unavailable: st.manual.off.filter(inPeriod)
+      .map((x) => ({ day: dayIndexOf(x.date, period.start, period.totalDays), worker: x.worker })),
     minRestHours: st.minRestHours,
     targetWeeklyHours: st.targetWeeklyHours,
     maxWeeklyHours: st.maxWeeklyHours,
@@ -124,8 +154,24 @@ export default function App() {
 
   const update = (patch) => setSettings((prev) => ({ ...prev, ...(typeof patch === 'function' ? patch(prev) : patch) }));
 
-  const inputKey = JSON.stringify(generatorInput(settings)) + settings.startDate;
+  const period = useMemo(() => resolvePeriod(settings.period), [settings.period]);
+  const inputKey = period.error ? 'invalid' : JSON.stringify(generatorInput(settings, period)) + period.start.getTime();
   const isStale = !!generated && generated.key !== inputKey;
+
+  // Cambio a mano en una celda: fijar un turno, marcar "no puede" o devolverla al generador
+  function setManualCell(date, worker, action) {
+    update((prev) => {
+      const pins = prev.manual.pins.filter((x) => !(x.date === date && x.worker === worker));
+      const off = prev.manual.off.filter((x) => !(x.date === date && x.worker === worker));
+      if (action.type === 'pin') pins.push({ date, worker, shift: action.shift });
+      if (action.type === 'off') off.push({ date, worker });
+      return { manual: { pins, off } };
+    });
+  }
+
+  function clearManual() {
+    update({ manual: { pins: [], off: [] } });
+  }
 
   function cancelGeneration() {
     workerRef.current?.terminate();
@@ -135,11 +181,18 @@ export default function App() {
 
   function generate() {
     workerRef.current?.terminate();
+    if (period.error) {
+      setError(period.error);
+      setStatus('error');
+      setActiveTab('config');
+      return;
+    }
     setError('');
     setStatus('working');
-    const input = generatorInput(settings);
+    const input = generatorInput(settings, period);
     const key = inputKey;
-    const startDate = settings.startDate;
+    const startDate = toISODate(period.start);
+    const periodLabel = period.label;
     const rules = {
       minRestHours: input.minRestHours,
       targetWeeklyHours: input.targetWeeklyHours,
@@ -152,7 +205,7 @@ export default function App() {
       worker.terminate();
       workerRef.current = null;
       if (e.data.ok) {
-        setGenerated({ key, startDate, rules, result: e.data.result, createdAt: Date.now() });
+        setGenerated({ key, startDate, periodLabel, rules, result: e.data.result, createdAt: Date.now() });
         setStatus('idle');
         setActiveTab('schedule');
       } else {
@@ -216,6 +269,9 @@ export default function App() {
           <ConfigView
             settings={settings}
             update={update}
+            period={period}
+            onManualCell={setManualCell}
+            onClearManual={clearManual}
             status={status}
             error={error}
             onGenerate={generate}
@@ -233,6 +289,9 @@ export default function App() {
             status={status}
             onRegenerate={generate}
             onEdit={() => setActiveTab('config')}
+            manual={settings.manual}
+            workerCount={settings.workerCount}
+            onManualCell={setManualCell}
           />
         )}
         {activeTab === 'stats' && generated && (

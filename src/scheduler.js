@@ -14,6 +14,40 @@
 
 const DAY_NAMES = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
 
+// ─── Calendario ──────────────────────────────────────────────────
+// El periodo puede empezar cualquier día de la semana y durar cualquier
+// número de días. El día 0 es la fecha de inicio; CAL_START dice qué día de
+// la semana es (0 = lunes). Las "semanas" son semanas de calendario
+// (lunes a domingo), así que la primera y la última pueden quedar parciales.
+// Se fija al empezar cada generateSchedule (JS es síncrono: no se pisa).
+let CAL_START = 0;
+
+// Días en que una persona no puede trabajar ("worker:day") y turnos fijados
+// a mano ("day:shift:worker"). Los fijados nunca se mueven ni se quitan.
+let UNAVAILABLE = new Set();
+let LOCKED = new Set();
+
+function isLocked(day, si, workerId) {
+  return LOCKED.has(`${day}:${si}:${workerId}`);
+}
+
+function dow(day) {
+  return (((CAL_START + day) % 7) + 7) % 7;
+}
+
+function weekOf(day) {
+  return Math.floor((CAL_START + day) / 7);
+}
+
+function isWeekendDay(day) {
+  return dow(day) >= 5;
+}
+
+// Primer día (índice del periodo, puede ser negativo) de la semana wk
+function weekStartDay(wk) {
+  return wk * 7 - CAL_START;
+}
+
 // ─── Utilidades de tiempo ────────────────────────────────────────
 
 function blockHours(start, end) {
@@ -23,8 +57,7 @@ function blockHours(start, end) {
 
 // Sáb = 5, Dom = 6. Si el turno tiene weekendBlocks y el día es fin de semana, los usa.
 function getBlocks(shift, dayIndex) {
-  const isWeekend = dayIndex % 7 >= 5;
-  if (isWeekend && shift.weekendBlocks && shift.weekendBlocks.length > 0) {
+  if (isWeekendDay(dayIndex) && shift.weekendBlocks && shift.weekendBlocks.length > 0) {
     return shift.weekendBlocks;
   }
   return shift.blocks;
@@ -57,6 +90,9 @@ function shiftAbsoluteEnd(dayIndex, shift) {
  * limite de dias seguidos de trabajo (proteccion contra fatiga).
  */
 function canAssign(workerId, day, si, schedule, shifts, shiftEnds, minRestHours, totalDays, maxConsecutiveDays) {
+  // Día marcado como no disponible para esta persona
+  if (UNAVAILABLE.has(`${workerId}:${day}`)) return false;
+
   // Ya asignado hoy?
   for (let s = 0; s < shifts.length; s++) {
     if (schedule[day][s].includes(workerId)) return false;
@@ -175,12 +211,12 @@ function calcScore(workers, shifts, weeks, schedule, totalDays, weekendWeight = 
     const n2 = workers.length;
     const ruined = new Array(n2).fill(0);
     for (let wk = 0; wk < weeks; wk++) {
-      const sat = wk * 7 + 5;
-      const sun = wk * 7 + 6;
+      const sat = weekStartDay(wk) + 5;
+      const sun = sat + 1;
       for (let i = 0; i < n2; i++) {
         const id = workers[i].id;
-        const wSat = sat < totalDays && schedule[sat].some((s) => s.includes(id));
-        const wSun = sun < totalDays && schedule[sun].some((s) => s.includes(id));
+        const wSat = sat >= 0 && sat < totalDays && schedule[sat].some((s) => s.includes(id));
+        const wSun = sun >= 0 && sun < totalDays && schedule[sun].some((s) => s.includes(id));
         if (wSat || wSun) ruined[i]++;
       }
     }
@@ -202,13 +238,12 @@ function calcScore(workers, shifts, weeks, schedule, totalDays, weekendWeight = 
 
 function greedyAssign(config) {
   const { workerNames, shifts, weeks, minRestHours, maxWeeklyHours, weekendPriority = 0, maxConsecutiveDays = 0 } = config;
-  const totalDays = weeks * 7;
+  const { totalDays } = config;
   const numWorkers = workerNames.length;
 
   const workers = workerNames.map((name, i) => ({
     id: i, name, totalHours: 0, weeklyHours: {},
     shiftTypeCounts: new Array(shifts.length).fill(0),
-    lastEndAbsolute: -999, assignments: [],
   }));
 
   const schedule = [];
@@ -220,42 +255,41 @@ function greedyAssign(config) {
     shiftHrsByDay.push(shifts.map((s) => shiftTotalHours(s, d)));
   }
 
-  for (let day = 0; day < totalDays; day++) {
-    const weekIndex = Math.floor(day / 7);
+  // Turnos fijados a mano: se colocan primero y cuentan para las horas, el
+  // descanso y los días seguidos de todo lo que se asigne alrededor.
+  for (const key of LOCKED) {
+    const [day, si, wid] = key.split(':').map(Number);
+    const w = workers[wid];
+    schedule[day][si].push(wid);
+    const hrs = shiftHrsByDay[day][si];
+    w.totalHours += hrs;
+    w.weeklyHours[weekOf(day)] = (w.weeklyHours[weekOf(day)] || 0) + hrs;
+    w.shiftTypeCounts[si]++;
+  }
 
-    // Slots del dia, mas restrictivos primero
+  for (let day = 0; day < totalDays; day++) {
+    const weekIndex = weekOf(day);
+
+    // Slots del dia que faltan (descontando lo fijado), mas restrictivos primero
     const slots = [];
     for (let si = 0; si < shifts.length; si++) {
-      for (let k = 0; k < shifts[si].workersNeeded; k++) {
+      for (let k = schedule[day][si].length; k < shifts[si].workersNeeded; k++) {
         slots.push(si);
       }
     }
     slots.sort((a, b) => shiftEnds[day][b] - shiftEnds[day][a]);
 
-    const assignedToday = new Set();
+    const assignedToday = new Set(schedule[day].flat());
 
     for (const si of slots) {
-      const shift = shifts[si];
-      const slotStart = shiftAbsoluteStart(day, shift);
       const thisShiftHrs = shiftHrsByDay[day][si];
 
-      const candidates = workers.filter((w) => {
-        if (assignedToday.has(w.id)) return false;
-        if (slotStart - w.lastEndAbsolute < minRestHours) return false;
-        // Tope duro: tras asignar este turno no puede superar el máximo semanal
-        if ((w.weeklyHours[weekIndex] || 0) + thisShiftHrs > maxWeeklyHours) return false;
-        // Tope duro de días seguidos: trabajar hoy no puede alargar la racha
-        // por encima del máximo (protección contra fatiga)
-        if (maxConsecutiveDays) {
-          let run = 0;
-          for (let d = day - 1; d >= 0; d--) {
-            if (schedule[d].some((s) => s.includes(w.id))) run++;
-            else break;
-          }
-          if (run >= maxConsecutiveDays) return false;
-        }
-        return true;
-      });
+      // canAssign revisa descanso antes y despues (incluye lo fijado),
+      // dias seguidos y disponibilidad; aqui se suma el tope semanal.
+      const candidates = workers.filter((w) =>
+        !assignedToday.has(w.id) &&
+        (w.weeklyHours[weekIndex] || 0) + thisShiftHrs <= maxWeeklyHours &&
+        canAssign(w.id, day, si, schedule, shifts, shiftEnds, minRestHours, totalDays, maxConsecutiveDays));
 
       if (candidates.length === 0) continue;
 
@@ -267,16 +301,16 @@ function greedyAssign(config) {
         //    de finde (las fases posteriores reequilibran las horas).
         //    Domingo → preferir a quien ya hizo el sábado (se arruina UN finde
         //    y no dos). Rotación → quien libró el finde pasado, trabaja este.
-        if (weekendPriority > 0 && day % 7 >= 5) {
-          if (day % 7 === 6) {
+        if (weekendPriority > 0 && isWeekendDay(day)) {
+          if (dow(day) === 6 && day > 0) {
             const aSat = schedule[day - 1].some((s) => s.includes(a.id));
             const bSat = schedule[day - 1].some((s) => s.includes(b.id));
             if (aSat !== bSat) return aSat ? -1 : 1;
           }
-          const prevSat = (weekIndex - 1) * 7 + 5;
-          if (prevSat >= 0) {
+          const prevSat = weekStartDay(weekIndex) - 2;
+          if (prevSat + 1 >= 0) {
             const workedPrevWeekend = (w) =>
-              schedule[prevSat].some((s) => s.includes(w.id)) ||
+              (prevSat >= 0 && schedule[prevSat].some((s) => s.includes(w.id))) ||
               schedule[prevSat + 1].some((s) => s.includes(w.id));
             const aPrev = workedPrevWeekend(a);
             const bPrev = workedPrevWeekend(b);
@@ -318,8 +352,6 @@ function greedyAssign(config) {
       winner.totalHours += thisShiftHrs;
       winner.weeklyHours[weekIndex] = (winner.weeklyHours[weekIndex] || 0) + thisShiftHrs;
       winner.shiftTypeCounts[si]++;
-      winner.lastEndAbsolute = shiftEnds[day][si];
-      winner.assignments.push({ day, shiftIndex: si });
     }
   }
 
@@ -331,7 +363,7 @@ function greedyAssign(config) {
 function optimizeSwaps(state, config) {
   const { shifts, weeks, minRestHours, maxWeeklyHours, weekendPriority = 0, maxConsecutiveDays = 0 } = config;
   const { schedule, workers, shiftEnds, shiftHrsByDay } = state;
-  const totalDays = weeks * 7;
+  const { totalDays } = config;
   const numTypes = shifts.length;
 
   let bestScore = calcScore(workers, shifts, weeks, schedule, totalDays, weekendPriority);
@@ -344,13 +376,14 @@ function optimizeSwaps(state, config) {
     passes++;
 
     for (let day = 0; day < totalDays; day++) {
-      const weekIndex = Math.floor(day / 7);
+      const weekIndex = weekOf(day);
 
       for (let si = 0; si < numTypes; si++) {
         const occupants = schedule[day][si];
 
         for (let oi = 0; oi < occupants.length; oi++) {
           const aId = occupants[oi];
+          if (isLocked(day, si, aId)) continue; // fijado a mano: no se toca
           const workerA = workers[aId];
           const hrsSi = shiftHrsByDay[day][si];
           let swapped = false;
@@ -405,7 +438,7 @@ function optimizeSwaps(state, config) {
 
             for (let oj = 0; oj < occ2.length; oj++) {
               const bId = occ2[oj];
-              if (bId === aId) continue;
+              if (bId === aId || isLocked(day, si2, bId)) continue;
               const workerB = workers[bId];
               const hrsSi2 = shiftHrsByDay[day][si2];
 
@@ -483,7 +516,7 @@ function optimizeSwaps(state, config) {
 function rebalanceHours(state, config) {
   const { shifts, weeks, minRestHours, maxWeeklyHours, maxConsecutiveDays = 0 } = config;
   const { schedule, workers, shiftEnds, shiftHrsByDay } = state;
-  const totalDays = weeks * 7;
+  const { totalDays } = config;
   const numTypes = shifts.length;
 
   let improvements = 0;
@@ -504,13 +537,13 @@ function rebalanceHours(state, config) {
 
     // Intento directo: día donde hi trabaja y lo está libre
     for (let day = 0; day < totalDays && !moved; day++) {
-      const weekIndex = Math.floor(day / 7);
+      const weekIndex = weekOf(day);
       const loWorksToday = schedule[day].some((s) => s.includes(lo.id));
       if (loWorksToday) continue;
 
       for (let si = 0; si < numTypes; si++) {
         const k = schedule[day][si].indexOf(hi.id);
-        if (k === -1) continue;
+        if (k === -1 || isLocked(day, si, hi.id)) continue;
         const hrs = shiftHrsByDay[day][si];
 
         // El traspaso debe reducir la brecha entre hi y lo (hi -hrs, lo +hrs)
@@ -542,24 +575,24 @@ function rebalanceHours(state, config) {
     // Útil si lo no puede hacer NINGÚN día por descanso pero sí puede hacer uno concreto
     // tras liberar otro día suyo.
     for (let dX = 0; dX < totalDays && !moved; dX++) {
-      const wkX = Math.floor(dX / 7);
+      const wkX = weekOf(dX);
       const loFreeX = !schedule[dX].some((s) => s.includes(lo.id));
       if (!loFreeX) continue;
 
       for (let siX = 0; siX < numTypes; siX++) {
         const kX = schedule[dX][siX].indexOf(hi.id);
-        if (kX === -1) continue;
+        if (kX === -1 || isLocked(dX, siX, hi.id)) continue;
         const hrsX = shiftHrsByDay[dX][siX];
 
         for (let dY = 0; dY < totalDays && !moved; dY++) {
           if (dY === dX) continue;
-          const wkY = Math.floor(dY / 7);
+          const wkY = weekOf(dY);
           const hiFreeY = !schedule[dY].some((s) => s.includes(hi.id));
           if (!hiFreeY) continue;
 
           for (let siY = 0; siY < numTypes; siY++) {
             const kY = schedule[dY][siY].indexOf(lo.id);
-            if (kY === -1) continue;
+            if (kY === -1 || isLocked(dY, siY, lo.id)) continue;
             const hrsY = shiftHrsByDay[dY][siY];
 
             // El neto (lo gana delta, hi pierde delta) debe reducir la brecha
@@ -632,7 +665,7 @@ function improveWeekends(state, config) {
   const { shifts, weeks, minRestHours, maxWeeklyHours, weekendPriority = 0, maxConsecutiveDays = 0 } = config;
   if (!weekendPriority) return 0;
   const { schedule, workers, shiftEnds, shiftHrsByDay } = state;
-  const totalDays = weeks * 7;
+  const { totalDays } = config;
   const numTypes = shifts.length;
 
   let bestScore = calcScore(workers, shifts, weeks, schedule, totalDays, weekendPriority);
@@ -645,20 +678,21 @@ function improveWeekends(state, config) {
     passes++;
 
     for (let dW = 0; dW < totalDays; dW++) {
-      if (dW % 7 < 5) continue; // origen: solo sabado/domingo
+      if (!isWeekendDay(dW)) continue; // origen: solo sabado/domingo
 
       for (let siW = 0; siW < numTypes; siW++) {
         const occW = schedule[dW][siW];
 
         for (let oi = 0; oi < occW.length; oi++) {
           const aId = occW[oi];
+          if (isLocked(dW, siW, aId)) continue;
           const A = workers[aId];
           const hrsW = shiftHrsByDay[dW][siW];
-          const wkW = Math.floor(dW / 7);
+          const wkW = weekOf(dW);
           let done = false;
 
           for (let dD = 0; dD < totalDays && !done; dD++) {
-            if (dD % 7 >= 5) continue; // destino: solo entre semana
+            if (isWeekendDay(dD)) continue; // destino: solo entre semana
             if (schedule[dD].some((s) => s.includes(aId))) continue; // A libre alli
 
             for (let siD = 0; siD < numTypes && !done; siD++) {
@@ -666,12 +700,12 @@ function improveWeekends(state, config) {
 
               for (let oj = 0; oj < occD.length; oj++) {
                 const bId = occD[oj];
-                if (bId === aId) continue;
+                if (bId === aId || isLocked(dD, siD, bId)) continue;
                 const B = workers[bId];
                 if (schedule[dW].some((s) => s.includes(bId))) continue; // B libre el finde
 
                 const hrsD = shiftHrsByDay[dD][siD];
-                const wkD = Math.floor(dD / 7);
+                const wkD = weekOf(dD);
 
                 // Quitar ambos con centinela y validar descansos cruzados
                 occW[oi] = -1;
@@ -752,12 +786,12 @@ function improveWeekends(state, config) {
 function fillGaps(state, config) {
   const { shifts, weeks, minRestHours, maxWeeklyHours, maxConsecutiveDays = 0 } = config;
   const { schedule, workers, shiftEnds, shiftHrsByDay } = state;
-  const totalDays = weeks * 7;
+  const { totalDays } = config;
   const numTypes = shifts.length;
   let filled = 0;
 
   function assignTo(w, day, si) {
-    const weekIndex = Math.floor(day / 7);
+    const weekIndex = weekOf(day);
     const hrs = shiftHrsByDay[day][si];
     schedule[day][si].push(w.id);
     w.totalHours += hrs;
@@ -768,7 +802,7 @@ function fillGaps(state, config) {
   // Intenta liberar a w de los turnos que le impiden tomar (day, si),
   // pasandoselos a otros trabajadores. Devuelve true si lo consigue.
   function tryUnblock(w, day, si) {
-    const weekIndex = Math.floor(day / 7);
+    const weekIndex = weekOf(day);
     const hrs = shiftHrsByDay[day][si];
     const newStart = shiftAbsoluteStart(day, shifts[si]);
     const newEnd = shiftAbsoluteEnd(day, shifts[si]);
@@ -789,12 +823,12 @@ function fillGaps(state, config) {
     // Tope semanal: descontando conflictos de esta semana, ver si aun se pasa;
     // de ser asi, soltar un turno extra de esta semana que cubra el exceso.
     const conflictWeekHrs = conflicts
-      .filter((c) => Math.floor(c.d2 / 7) === weekIndex)
+      .filter((c) => weekOf(c.d2) === weekIndex)
       .reduce((s, c) => s + shiftHrsByDay[c.d2][c.s2], 0);
     let capExcess = (w.weeklyHours[weekIndex] || 0) - conflictWeekHrs + hrs - maxWeeklyHours;
     if (capExcess > 1e-9) {
       let found = false;
-      for (let d2 = weekIndex * 7; d2 < Math.min(totalDays, weekIndex * 7 + 7) && !found; d2++) {
+      for (let d2 = Math.max(0, weekStartDay(weekIndex)); d2 < Math.min(totalDays, weekStartDay(weekIndex) + 7) && !found; d2++) {
         if (d2 === day || conflicts.some((c) => c.d2 === d2)) continue;
         for (let s2 = 0; s2 < numTypes; s2++) {
           if (schedule[d2][s2].includes(w.id) && shiftHrsByDay[d2][s2] >= capExcess - 1e-9) {
@@ -808,6 +842,7 @@ function fillGaps(state, config) {
     }
 
     if (conflicts.length === 0 || conflicts.length > 2) return false;
+    if (conflicts.some((c) => isLocked(c.d2, c.s2, w.id))) return false;
 
     // Quitar temporalmente los turnos conflictivos de w
     for (const c of conflicts) {
@@ -830,7 +865,7 @@ function fillGaps(state, config) {
     const applied = [];
     for (const c of conflicts) {
       const hrs2 = shiftHrsByDay[c.d2][c.s2];
-      const wk2 = Math.floor(c.d2 / 7);
+      const wk2 = weekOf(c.d2);
       const sub = workers
         .filter((v) =>
           v.id !== w.id &&
@@ -869,7 +904,7 @@ function fillGaps(state, config) {
   }
 
   for (let day = 0; day < totalDays; day++) {
-    const weekIndex = Math.floor(day / 7);
+    const weekIndex = weekOf(day);
     for (let si = 0; si < numTypes; si++) {
       let guard = 0;
       while (schedule[day][si].length < shifts[si].workersNeeded && guard < 20) {
@@ -918,25 +953,57 @@ export function generateSchedule(config) {
     workerNames: rawNames,
     shifts: rawShifts,
     weeks: rawWeeks,
+    totalDays: rawTotalDays,
+    startWeekday = 0, // día de la semana de la fecha de inicio (0 = lunes)
     minRestHours = 0,
     targetWeeklyHours = 40,
     maxWeeklyHours = 48,
     weekendPriority = 0, // 0 = desactivada, 1 = baja, 2 = media, 3 = alta
     maxConsecutiveDays = 6, // tope duro de dias seguidos trabajados (0 = sin limite)
+    pinned = [], // [{ day, shift, worker }] turnos que pone la persona a mano
+    unavailable = [], // [{ day, worker }] días en que alguien no puede trabajar
   } = config;
 
   // Saneamiento de entrada: nunca confiar en lo que llega del formulario
-  const weeks = Math.max(1, Math.round(Number(rawWeeks) || 1));
+  const totalDays = Math.max(1, Math.min(400, Math.round(
+    Number(rawTotalDays) || (Math.max(1, Math.round(Number(rawWeeks) || 1)) * 7))));
   const workerNames = rawNames.map((n, i) => (String(n ?? '').trim() || `Tutora ${i + 1}`));
-  const shifts = rawShifts
-    .filter((s) => s.blocks && s.blocks.length > 0)
-    .map((s) => ({ ...s, workersNeeded: Math.max(1, Math.round(Number(s.workersNeeded) || 1)) }));
+  const shiftIndexMap = [];
+  const shifts = [];
+  rawShifts.forEach((s, i) => {
+    if (s.blocks && s.blocks.length > 0) {
+      shiftIndexMap[i] = shifts.length;
+      shifts.push({ ...s, workersNeeded: Math.max(1, Math.round(Number(s.workersNeeded) || 1)) });
+    }
+  });
   if (workerNames.length === 0 || shifts.length === 0) {
     throw new Error('Hace falta al menos una tutora y un turno.');
   }
 
-  const fullConfig = { workerNames, shifts, weeks, minRestHours, targetWeeklyHours, maxWeeklyHours, weekendPriority, maxConsecutiveDays };
-  const totalDays = weeks * 7;
+  CAL_START = ((Math.round(Number(startWeekday) || 0) % 7) + 7) % 7;
+  const weeks = weekOf(totalDays - 1) + 1; // semanas de calendario que toca el periodo
+
+  // Fijados y no disponibles válidos (dentro del periodo y sin choques obvios)
+  const inRange = (d, w) => Number.isInteger(d) && d >= 0 && d < totalDays && Number.isInteger(w) && w >= 0 && w < workerNames.length;
+  UNAVAILABLE = new Set();
+  for (const u of unavailable) {
+    if (inRange(u.day, u.worker)) UNAVAILABLE.add(`${u.worker}:${u.day}`);
+  }
+  LOCKED = new Set();
+  const lockedDayWorker = new Set();
+  for (const p of pinned) {
+    const si = shiftIndexMap[p.shift];
+    if (!inRange(p.day, p.worker) || si == null) continue;
+    if (lockedDayWorker.has(`${p.worker}:${p.day}`)) continue; // una persona, un turno por día
+    lockedDayWorker.add(`${p.worker}:${p.day}`);
+    UNAVAILABLE.delete(`${p.worker}:${p.day}`); // lo fijado manda sobre "no disponible"
+    LOCKED.add(`${p.day}:${si}:${p.worker}`);
+  }
+
+  const fullConfig = {
+    workerNames, shifts, weeks, totalDays, minRestHours, targetWeeklyHours, maxWeeklyHours,
+    weekendPriority, maxConsecutiveDays,
+  };
 
   // Horas reales de cada turno en cada dia (weekdays/weekend pueden diferir)
   const shiftHrsByDay = [];
@@ -963,10 +1030,15 @@ export function generateSchedule(config) {
 
   const { schedule, workers } = state;
 
-  // Recalcular estadisticas despues de swaps
+  // Fines de semana del periodo (cada uno con los días que caen dentro)
+  const weekendDays = [];
+  for (let wk = 0; wk < weeks; wk++) {
+    const days = [weekStartDay(wk) + 5, weekStartDay(wk) + 6].filter((d) => d >= 0 && d < totalDays);
+    if (days.length) weekendDays.push(days);
+  }
+
+  // Recalcular estadisticas desde el schedule (fuente de verdad post-swaps)
   const stats = workers.map((w) => {
-    // Reconstruir desde schedule (fuente de verdad post-swaps)
-    // Por nombre (compatibilidad) y por índice (robusto si dos turnos se llaman igual)
     const shiftCounts = {};
     for (const s of shifts) shiftCounts[s.name] = 0;
     const shiftCountsByIndex = new Array(shifts.length).fill(0);
@@ -979,7 +1051,7 @@ export function generateSchedule(config) {
         if (schedule[d][si].includes(w.id)) {
           shiftCounts[shifts[si].name]++;
           shiftCountsByIndex[si]++;
-          const wk = Math.floor(d / 7);
+          const wk = weekOf(d);
           const hrs = shiftHrsByDay[d][si];
           weeklyHrs[wk] = (weeklyHrs[wk] || 0) + hrs;
           total += hrs;
@@ -989,18 +1061,12 @@ export function generateSchedule(config) {
     }
 
     const weeklyBreakdown = {};
-    for (let wk = 0; wk < weeks; wk++) {
-      weeklyBreakdown[wk] = weeklyHrs[wk] || 0;
-    }
+    for (let wk = 0; wk < weeks; wk++) weeklyBreakdown[wk] = weeklyHrs[wk] || 0;
 
-    // Findes completamente libres (sábado Y domingo sin trabajar)
-    let freeWeekends = 0;
-    for (let wk = 0; wk < weeks; wk++) {
-      if (!workedDays.has(wk * 7 + 5) && !workedDays.has(wk * 7 + 6)) freeWeekends++;
-    }
+    // Findes completamente libres (los días del finde que caen en el periodo)
+    const freeWeekends = weekendDays.filter((days) => days.every((d) => !workedDays.has(d))).length;
 
-    // Métricas de salud: racha máxima de días seguidos trabajados y
-    // descanso mínimo observado entre turnos consecutivos
+    // Métricas de salud: racha máxima de días seguidos y descanso mínimo
     let maxRun = 0;
     let run = 0;
     for (let d = 0; d < totalDays; d++) {
@@ -1037,23 +1103,43 @@ export function generateSchedule(config) {
       maxConsecutiveWorkDays: maxRun,
       minRestObserved,
       weeklyHours: weeklyBreakdown,
-      avgWeeklyHours: weeks > 0 ? Math.round(total / weeks * 10) / 10 : 0,
+      avgWeeklyHours: Math.round((total / (totalDays / 7)) * 10) / 10,
     };
   });
 
-  // Huecos
+  // Huecos (estructurados para que la interfaz ponga fechas reales)
+  const gaps = [];
   const warnings = [];
   for (let d = 0; d < totalDays; d++) {
     for (let si = 0; si < shifts.length; si++) {
       if (schedule[d][si].length < shifts[si].workersNeeded) {
         const missing = shifts[si].workersNeeded - schedule[d][si].length;
-        const weekNum = Math.floor(d / 7) + 1;
-        const dayName = DAY_NAMES[d % 7];
-        warnings.push(
-          `Semana ${weekNum}, ${dayName}: faltan ${missing} en turno "${shifts[si].name}"`
-        );
+        gaps.push({ day: d, shift: si, missing });
+        warnings.push(`Día ${d + 1} (${DAY_NAMES[dow(d)]}): faltan ${missing} en "${shifts[si].name}"`);
       }
     }
+  }
+
+  // Lo fijado a mano manda, pero si rompe una regla se avisa
+  const pinIssues = [];
+  for (const key of LOCKED) {
+    const [d, si, wid] = key.split(':').map(Number);
+    const start = shiftAbsoluteStart(d, shifts[si]);
+    const end = shiftAbsoluteEnd(d, shifts[si]);
+    for (let d2 = Math.max(0, d - 2); d2 < Math.min(totalDays, d + 3); d2++) {
+      if (d2 === d) continue;
+      for (let s2 = 0; s2 < shifts.length; s2++) {
+        if (!schedule[d2][s2].includes(wid)) continue;
+        const rest = d2 < d ? start - shiftAbsoluteEnd(d2, shifts[s2]) : shiftAbsoluteStart(d2, shifts[s2]) - end;
+        if (rest < minRestHours - 1e-9) pinIssues.push({ day: d, shift: si, worker: wid, kind: 'rest', value: rest });
+      }
+    }
+  }
+  for (const key of LOCKED) {
+    const [d, si, wid] = key.split(':').map(Number);
+    const wk = weekOf(d);
+    const hrs = stats[wid].weeklyHours[wk];
+    if (hrs > maxWeeklyHours + 1e-9) pinIssues.push({ day: d, shift: si, worker: wid, kind: 'cap', value: hrs });
   }
 
   let totalPeriodHours = 0;
@@ -1063,10 +1149,19 @@ export function generateSchedule(config) {
     }
   }
 
-  return {
-    schedule, stats, warnings, totalDays, shifts, workerNames, weeks, dayNames: DAY_NAMES,
+  const result = {
+    schedule, stats, warnings, gaps, pinIssues, totalDays, startWeekday: CAL_START, shifts, workerNames,
+    weeks, dayNames: DAY_NAMES,
+    locked: [...LOCKED].map((k) => { const [day, shift, worker] = k.split(':').map(Number); return { day, shift, worker }; }),
+    unavailable: [...UNAVAILABLE].map((k) => { const [worker, day] = k.split(':').map(Number); return { day, worker }; }),
     targetTotalHours: Math.round(totalPeriodHours / workerNames.length * 10) / 10,
     optimizationPasses: passes,
     rebalances,
   };
+
+  // Dejar el estado del módulo limpio para la siguiente llamada
+  CAL_START = 0;
+  LOCKED = new Set();
+  UNAVAILABLE = new Set();
+  return result;
 }

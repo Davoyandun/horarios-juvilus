@@ -25,6 +25,14 @@ export function ShiftIcon({ day, ...props }) {
   return day ? <SunIcon {...props} /> : <MoonIcon {...props} />;
 }
 
+export function PinIcon(props) {
+  return (
+    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" {...props}>
+      <path d="M9 3.5h6l-1 6 3.5 3.5h-11L10 9.5l-1-6ZM12 13v7.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export function CloseIcon(props) {
   return (
     <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" {...props}>

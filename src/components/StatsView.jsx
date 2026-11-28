@@ -1,11 +1,22 @@
 import { formatDuration, paletteFor, shiftCode, isDayShift, shiftHoursForDay } from '../lib/format';
 import { CheckIcon, AlertIcon, ShiftIcon } from './ui';
-import { DEFAULT_RULES } from './ScheduleView';
+import { DEFAULT_RULES, calendarOf } from './ScheduleView';
+import { formatShortDate } from '../lib/format';
 
 export default function StatsView({ generated, isStale }) {
   const { result } = generated;
   const rules = generated.rules || DEFAULT_RULES;
-  const { stats, shifts, weeks, warnings } = result;
+  const { stats, shifts, warnings, totalDays } = result;
+  const cal = calendarOf(generated);
+  const weekInfo = cal.weeks.map((days) => {
+    const inRange = days.filter(Boolean);
+    return { first: inRange[0].date, count: inRange.length };
+  });
+  const weekendCount = cal.weeks.filter((days) => days[5] || days[6]).length;
+  const perWeek = (h) => h / (totalDays / 7);
+  const pinIssues = result.pinIssues || [];
+  const lockedCount = (result.locked || []).length;
+  const offCount = (result.unavailable || []).length;
 
   const hours = stats.map((s) => s.totalHours);
   const maxH = Math.max(...hours);
@@ -19,6 +30,12 @@ export default function StatsView({ generated, isStale }) {
   const maxRun = Math.max(...stats.map((s) => s.maxConsecutiveWorkDays));
 
   const checks = [
+    ...(lockedCount || offCount ? [{
+      ok: pinIssues.length === 0,
+      title: pinIssues.length === 0 ? 'Los cambios a mano encajan con las reglas' : 'Algo de lo fijado a mano rompe una regla',
+      detail: `${lockedCount} ${lockedCount === 1 ? 'turno fijado' : 'turnos fijados'} y ${offCount} ${offCount === 1 ? 'día' : 'días'} de «no puede», todos respetados.`
+        + (pinIssues.length ? ' Revisa el aviso en el horario.' : ''),
+    }] : []),
     {
       ok: warnings.length === 0,
       title: warnings.length === 0 ? 'Todos los turnos están cubiertos' : `Faltan ${warnings.length} turnos por cubrir`,
@@ -111,12 +128,12 @@ export default function StatsView({ generated, isStale }) {
                       <span className="num">{formatDuration(s.totalHours)}</span>
                     </div>
                   </td>
-                  <td className="num">{formatDuration(weeks > 0 ? s.totalHours / weeks : 0)}</td>
+                  <td className="num">{formatDuration(perWeek(s.totalHours))}</td>
                   {shifts.map((sh, si) => (
                     <td key={si} className="num">{s.shiftCountsByIndex ? s.shiftCountsByIndex[si] : s.shiftCounts[sh.name]}</td>
                   ))}
                   <td className="num">{s.daysOff}</td>
-                  <td className="num">{s.freeWeekends} de {weeks}</td>
+                  <td className="num">{s.freeWeekends} de {weekendCount}</td>
                   <td className={`num${s.maxConsecutiveWorkDays > rules.maxConsecutiveDays ? ' is-bad' : ''}`}>
                     {s.maxConsecutiveWorkDays} {s.maxConsecutiveWorkDays === 1 ? 'día' : 'días'}
                   </td>
@@ -132,22 +149,27 @@ export default function StatsView({ generated, isStale }) {
 
       <section className="review-block" aria-labelledby="per-week">
         <h3 id="per-week">Horas por semana</h3>
-        <p className="block-hint">En gris claro, las semanas por debajo del objetivo ({rules.targetWeeklyHours} h); en rojo, las que pasan del tope ({rules.maxWeeklyHours} h).</p>
+        <p className="block-hint">Semanas de lunes a domingo. En gris claro, las semanas completas por debajo del objetivo ({rules.targetWeeklyHours} h); en rojo, las que pasan del tope ({rules.maxWeeklyHours} h).</p>
         <div className="table-scroll">
           <table className="data">
             <thead>
               <tr>
                 <th scope="col">Tutora</th>
-                {Array.from({ length: weeks }, (_, i) => <th scope="col" key={i}>Sem. {i + 1}</th>)}
+                {weekInfo.map((w, i) => (
+                  <th scope="col" key={i}>
+                    Sem. {i + 1}
+                    <span className="th-sub">{formatShortDate(w.first)}{w.count < 7 ? `, ${w.count} d` : ''}</span>
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
               {stats.map((s, i) => (
                 <tr key={i}>
                   <th scope="row">{s.name}</th>
-                  {Array.from({ length: weeks }, (_, wk) => {
+                  {weekInfo.map((w, wk) => {
                     const h = s.weeklyHours[wk] || 0;
-                    const cls = h > rules.maxWeeklyHours + 1e-9 ? ' is-bad' : h < rules.targetWeeklyHours - 1e-9 ? ' is-low' : '';
+                    const cls = h > rules.maxWeeklyHours + 1e-9 ? ' is-bad' : (w.count === 7 && h < rules.targetWeeklyHours - 1e-9) ? ' is-low' : '';
                     return <td key={wk} className={`num${cls}`}>{formatDuration(h)}</td>;
                   })}
                 </tr>

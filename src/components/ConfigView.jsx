@@ -1,12 +1,12 @@
 import {
-  SHIFT_PALETTE, paletteFor, toDecimal, toTimeStr, formatDuration, blockDuration,
-  hoursOf, shiftHoursForDay, isDayShift, parseISODate, toISODate, mondayOf, addDays,
-  formatRange, formatFullDate, DAY_NAMES_LONG,
+  SHIFT_PALETTE, MAX_WORKERS, paletteFor, toDecimal, toTimeStr, formatDuration, blockDuration,
+  hoursOf, shiftHoursForDay, isDayShift,
 } from '../lib/format';
 import {
   NumberField, Stepper, ShiftIcon, CloseIcon, PlusIcon, AlertIcon,
 } from './ui';
-import { MAX_WORKERS } from '../lib/format';
+import PeriodEditor from './PeriodEditor';
+import ManualList from './ManualList';
 
 const PRIORITY_OPTIONS = [
   { value: 0, label: 'No' },
@@ -16,10 +16,11 @@ const PRIORITY_OPTIONS = [
 ];
 
 export default function ConfigView({
-  settings, update, status, error, onGenerate, onCancel, onReset, hasResult, isStale, onShowSchedule,
+  settings, update, period, onManualCell, onClearManual,
+  status, error, onGenerate, onCancel, onReset, hasResult, isStale, onShowSchedule,
 }) {
   const {
-    workerCount, workerNames, shifts, startDate, weeks,
+    workerCount, workerNames, shifts,
     minRestHours, targetWeeklyHours, maxWeeklyHours, weekendPriority, maxConsecutiveDays,
   } = settings;
 
@@ -95,11 +96,6 @@ export default function ConfigView({
   });
 
   // ─── Fechas ─────────────────────────────────────────────────────
-  const chosen = parseISODate(startDate) || mondayOf(new Date());
-  const monday = mondayOf(chosen);
-  const endDate = addDays(monday, weeks * 7 - 1);
-  const snapped = toISODate(monday) !== startDate;
-
   // ─── Resumen y avisos ───────────────────────────────────────────
   const slotsPerDay = shifts.reduce((s, sh) => s + sh.workersNeeded, 0);
   const coverageWeek = shifts.reduce(
@@ -140,23 +136,10 @@ export default function ConfigView({
         <section className="section" aria-labelledby="sec-periodo">
           <header className="section-head">
             <h2 id="sec-periodo">Periodo</h2>
-            <p>El horario siempre empieza un lunes.</p>
+            <p>El horario empieza exactamente el día que elijas.</p>
           </header>
-          <div className="field-row">
-            <label className="field">
-              <span className="field-label">Primer lunes</span>
-              <input type="date" value={startDate}
-                onChange={(e) => { if (parseISODate(e.target.value)) update({ startDate: e.target.value }); }} />
-              {snapped && (
-                <span className="field-hint">Elegiste un {DAY_NAMES_LONG[(chosen.getDay() + 6) % 7]}; empezará el lunes {formatFullDate(monday)}.</span>
-              )}
-            </label>
-            <label className="field">
-              <span className="field-label">Semanas</span>
-              <NumberField value={weeks} min={1} max={26} onChange={(v) => update({ weeks: v })} />
-              <span className="field-hint">Del {formatRange(monday, endDate)}.</span>
-            </label>
-          </div>
+          <PeriodEditor value={settings.period} resolved={period}
+            onChange={(patch) => update((prev) => ({ period: { ...prev.period, ...patch } }))} />
         </section>
 
         {/* ── Tutoras ── */}
@@ -256,6 +239,23 @@ export default function ConfigView({
           </div>
         </section>
 
+        {/* ── Cambios a mano ── */}
+        <section className="section" aria-labelledby="sec-manual">
+          <header className="section-head">
+            <h2 id="sec-manual">Cambios a mano</h2>
+            <p>Fija un turno a una tutora en una fecha, o marca los días en que no puede trabajar. El generador respeta esto y reparte lo demás con todas las reglas. También puedes hacerlo tocando una celda del horario.</p>
+          </header>
+          <ManualList
+            manual={settings.manual}
+            shifts={shifts}
+            workerNames={workerNames}
+            workerCount={workerCount}
+            period={period}
+            onSet={onManualCell}
+            onClear={onClearManual}
+          />
+        </section>
+
         <div className="reset-row">
           <button type="button" className="btn btn-link" onClick={onReset}>Volver a la configuración inicial</button>
         </div>
@@ -264,6 +264,9 @@ export default function ConfigView({
       {/* ── Resumen fijo ── */}
       <aside className="summary" aria-label="Resumen">
         <h2>Resumen</h2>
+        {period.error
+          ? <p className="error" role="alert">{period.error}</p>
+          : <p className="summary-line"><strong>{period.summary}</strong></p>}
         <p className="summary-line">
           {slotsPerDay} {slotsPerDay === 1 ? 'turno' : 'turnos'} al día, {formatDuration(coverageWeek)} de cuidado por semana.
         </p>
@@ -302,7 +305,7 @@ export default function ConfigView({
             <button type="button" className="btn btn-link" onClick={onCancel}>Cancelar</button>
           </div>
         ) : (
-          <button type="button" className="btn btn-primary btn-block" onClick={onGenerate}>
+          <button type="button" className="btn btn-primary btn-block" onClick={onGenerate} disabled={!!period.error}>
             {hasResult ? 'Generar de nuevo' : 'Generar horario'}
           </button>
         )}

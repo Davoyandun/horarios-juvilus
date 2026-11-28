@@ -1344,6 +1344,315 @@ input.shift-name:hover {
   color: var(--ink-3);
 }
 
+/* ─── Periodo ──────────────────────────────────────────────── */
+
+select {
+  min-height: 44px;
+  padding: 0 36px 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  background: var(--surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 10l5 5 5-5' fill='none' stroke='%236B7884' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 10px center / 18px;
+  appearance: none;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+select:hover {
+  border-color: var(--ink-3);
+}
+
+select:focus {
+  outline: none;
+  border-color: var(--lake);
+  box-shadow: 0 0 0 3px var(--lake-soft);
+}
+
+.period {
+  display: grid;
+  gap: 18px;
+}
+
+.month-pick {
+  display: flex;
+  gap: 8px;
+}
+
+.month-pick select:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chip {
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 22px;
+  border: 1px solid var(--line-strong);
+  background: none;
+  font-weight: 700;
+  cursor: pointer;
+  color: var(--ink-2);
+}
+
+.chip:hover {
+  border-color: var(--ink-3);
+  color: var(--ink);
+}
+
+.chip.is-on {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+.period-summary {
+  padding: 12px 14px;
+  border-radius: var(--radius-s);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  max-width: 64ch;
+}
+
+.period-summary strong {
+  color: var(--ink);
+}
+
+.period-summary.is-error {
+  background: var(--bad-soft);
+  color: var(--bad);
+  font-weight: 700;
+}
+
+/* ─── Cambios a mano ───────────────────────────────────────── */
+
+.manual-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 14px 16px;
+  align-items: end;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+}
+
+.manual-add {
+  align-self: end;
+}
+
+.manual .empty {
+  margin-top: 14px;
+  color: var(--ink-3);
+}
+
+.manual-list {
+  margin: 14px 0 6px;
+  border-top: 1px solid var(--line);
+}
+
+.manual-list li {
+  display: grid;
+  grid-template-columns: 11rem minmax(6rem, 10rem) 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.manual-list li.is-muted {
+  color: var(--ink-3);
+}
+
+.manual-date {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+
+.manual-who {
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.manual-what {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ─── Celdas editables ─────────────────────────────────────── */
+
+.cell-btn {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  border-radius: var(--radius-s);
+}
+
+.cell-btn:disabled {
+  cursor: default;
+}
+
+.cell-btn:hover:not(:disabled) > * {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+
+.cell-btn[aria-expanded="true"] > * {
+  outline: 3px solid var(--lake);
+  outline-offset: 1px;
+}
+
+.cell-btn:focus-visible {
+  outline: none;
+}
+
+.cell-btn:focus-visible > * {
+  outline: 3px solid var(--lake);
+  outline-offset: 1px;
+}
+
+.cell-shift.is-pinned {
+  position: relative;
+}
+
+.pin-mark {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  width: 12px;
+  height: 12px;
+  opacity: 0.85;
+}
+
+.is-pending {
+  opacity: 0.6;
+  outline: 2px dashed var(--ink) !important;
+  outline-offset: 1px;
+}
+
+.cell-off {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 42px;
+  border-radius: var(--radius-s);
+  background: var(--bad-soft);
+  color: var(--bad);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  border: 1px solid transparent;
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+
+.cell-off.mini,
+.cell-free.mini {
+  display: inline-flex;
+  height: 28px;
+  width: 40px;
+  flex: none;
+}
+
+.roster td.is-out,
+.roster th.is-out {
+  opacity: 0.35;
+}
+
+.roster th.is-out .day-name {
+  text-decoration: line-through;
+}
+
+.legend-hint {
+  color: var(--ink-3);
+  font-size: 0.875rem;
+}
+
+.legend-hint svg {
+  flex: none;
+}
+
+.notice-warn {
+  align-items: flex-start;
+  background: var(--warn-soft);
+  flex-wrap: nowrap;
+}
+
+.notice-warn > svg {
+  color: var(--warn);
+  flex: none;
+  margin-top: 2px;
+}
+
+.cell-menu {
+  position: fixed;
+  z-index: 20;
+  padding: 8px;
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.45);
+  display: grid;
+  gap: 2px;
+}
+
+.cell-menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 4px 8px 8px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 4px;
+}
+
+.cell-menu-head strong {
+  font-size: 0.9375rem;
+  line-height: 1.3;
+}
+
+.cell-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: none;
+  text-align: left;
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.cell-menu-item:hover,
+.cell-menu-item:focus-visible {
+  background: var(--surface-2);
+  outline: none;
+}
+
+.cell-menu-item.is-on {
+  background: var(--lake-soft);
+}
+
+.th-sub {
+  display: block;
+  font-weight: 400;
+  color: var(--ink-3);
+  font-size: 0.8125rem;
+}
+
 /* ─── Móvil ────────────────────────────────────────────────── */
 
 @media (max-width: 640px) {
@@ -1410,6 +1719,24 @@ input.shift-name:hover {
     display: flex;
     width: 100%;
   }
+
+  .period-modes {
+    flex-wrap: wrap;
+  }
+
+  .period-modes .segment {
+    flex: 1 1 45%;
+  }
+
+  .manual-list li {
+    grid-template-columns: 1fr auto;
+    gap: 2px 12px;
+  }
+
+  .manual-list .manual-date { grid-column: 1; }
+  .manual-list .manual-who { grid-column: 1; }
+  .manual-list .manual-what { grid-column: 1; }
+  .manual-list .icon-btn { grid-column: 2; grid-row: 1 / span 3; }
 
   .segment {
     flex: 1;
@@ -1528,5 +1855,15 @@ input.shift-name:hover {
 
   .cell-shift {
     box-shadow: none;
+  }
+
+  .is-pending {
+    opacity: 1;
+    outline: 0 !important;
+  }
+
+  .cell-off {
+    height: 26px;
+    font-size: 9pt;
   }
 }
